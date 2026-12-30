@@ -201,11 +201,11 @@ static void temperature_sampler_destroy(TemperatureSampler *sampler) {
     }
 }
 
-static int read_temperature(const TemperatureSampler *sampler, double *average, double *maximum) {
+static int read_temperature(TemperatureSampler *sampler, double *average, double *maximum) {
     *average = 0.0;
     *maximum = 0.0;
 
-    if (sampler->system == NULL) {
+    if (sampler->system == NULL && !temperature_sampler_init(sampler)) {
         return 0;
     }
 
@@ -702,8 +702,8 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        if (update_every < 1) {
-            update_every = 1;
+        if (update_every < 5) {
+            update_every = 5;
         }
 
         signal(SIGPIPE, SIG_IGN);
