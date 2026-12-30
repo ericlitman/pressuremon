@@ -20,4 +20,22 @@ public final class PreferencesStore: @unchecked Sendable {
         get { defaults.bool(forKey: "onboardingComplete") }
         set { defaults.set(newValue, forKey: "onboardingComplete") }
     }
+
+    public var showT3SessionsColumn: Bool {
+        get { defaults.bool(forKey: "showT3SessionsColumn") }
+        set { defaults.set(newValue, forKey: "showT3SessionsColumn") }
+    }
+
+    public var t3AutoEnabledOnce: Bool {
+        get { defaults.bool(forKey: "t3AutoEnabledOnce") }
+        set { defaults.set(newValue, forKey: "t3AutoEnabledOnce") }
+    }
+
+    public var t3Servers: [T3SavedServer] {
+        get {
+            defaults.data(forKey: "t3Servers")
+                .flatMap { try? JSONDecoder().decode([T3SavedServer].self, from: $0) } ?? []
+        }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "t3Servers") }
+    }
 }

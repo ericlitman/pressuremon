@@ -4,7 +4,7 @@ import PressuremonKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var sizeObserver: AnyCancellable?
@@ -20,14 +20,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.action = #selector(togglePopover)
         popover = NSPopover()
         popover.behavior = .transient
+        popover.delegate = self
         popover.appearance = NSAppearance(named: .darkAqua)
-        let controller = NSHostingController(rootView: RootView(model: model))
+        let controller = NSHostingController(rootView: RootView(
+            model: model,
+            t3Sessions: model.t3Sessions
+        ))
         controller.sizingOptions = []
         popover.contentViewController = controller
         sizeObserver = model.$onboarding
-            .combineLatest(model.$setupState.map(\.phase))
-            .map { onboarding, phase in
-                onboarding ? Self.onboardingSize(for: phase) : NSSize(width: 580, height: 588)
+            .combineLatest(
+                model.$setupState.map(\.phase), model.$showingSettings,
+                model.t3Sessions.$showsColumn
+            )
+            .map { onboarding, phase, showingSettings, showsColumn in
+                if onboarding {
+                    Self.onboardingSize(for: phase)
+                } else if showingSettings {
+                    NSSize(width: 468, height: 520)
+                } else {
+                    NSSize(width: showsColumn ? 670 : 580, height: 588)
+                }
             }
             .removeDuplicates()
             .sink { [popover] size in
@@ -46,6 +59,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .ready: NSSize(width: 468, height: 576)
         case .manual: NSSize(width: 468, height: 330)
         }
+    }
+
+    func popoverDidShow(_: Notification) {
+        model.t3Sessions.handlePopoverOpened()
+    }
+
+    func popoverDidClose(_: Notification) {
+        model.t3Sessions.handlePopoverClosed()
     }
 
     @objc private func togglePopover() {
@@ -72,12 +93,15 @@ struct PressuremonApp: App {
 
 struct RootView: View {
     @ObservedObject var model: AppModel
+    let t3Sessions: T3SessionsModel
     var body: some View {
         Group {
             if model.onboarding {
                 OnboardingView(model: model)
+            } else if model.showingSettings {
+                SettingsView(model: model, t3Sessions: t3Sessions)
             } else {
-                PulseStripView(model: model)
+                PulseStripView(model: model, t3Sessions: t3Sessions)
             }
         }
         .foregroundStyle(Theme.textPrimary)

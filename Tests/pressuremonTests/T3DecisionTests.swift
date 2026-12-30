@@ -1,0 +1,201 @@
+import Foundation
+@testable import PressuremonKit
+import Testing
+
+struct T3DecisionTests {
+    @Test(arguments: [
+        ("https://studio2.tail.ts.net:9449/mcp", .success("https://studio2.tail.ts.net:9449/mcp")),
+        (" HTTPS://Studio2.Tail.ts.net:443/ ", .success("https://studio2.tail.ts.net/mcp")),
+        ("https://studio2.tail.ts.net", .success("https://studio2.tail.ts.net/mcp")),
+        ("", .failure(.empty)),
+        ("http://studio2.tail.ts.net:9449/mcp", .failure(.notHTTPS)),
+        ("http://100.64.0.1:3773/mcp", .failure(.notHTTPS)),
+        ("https+insecure://studio2:9449/mcp", .failure(.notHTTPS)),
+        ("studio2.tail.ts.net/mcp", .failure(.notHTTPS)),
+        ("https:///mcp", .failure(.invalidAddress)),
+        ("https://me:pw@studio2.tail.ts.net/mcp", .failure(.credentials)),
+        ("https://studio2.tail.ts.net/mcp?a=1", .failure(.queryOrFragment)),
+        ("https://studio2.tail.ts.net/mcp#a", .failure(.queryOrFragment)),
+        ("https://studio2.tail.ts.net/other", .failure(.unsupportedPath)),
+    ] as [(String, Result<String, T3EndpointError>)])
+    func remoteEndpoint(input: String, expected: Result<String, T3EndpointError>) {
+        #expect(T3Endpoint.parseRemoteEndpoint(input).map(\.absoluteString) == expected)
+    }
+
+    @Test(arguments: [
+        ("/callback?code=c&state=s&iss=https://t3", .success("c")),
+        ("/callback?code=c&iss=https://t3", .failure(.stateMismatch)),
+        ("/callback?code=c&state=x&iss=https://t3", .failure(.stateMismatch)),
+        ("/callback?code=c&state=s&state=s&iss=https://t3", .failure(.duplicateParameter)),
+        ("/callback?code=c&state=s", .failure(.issuerMismatch)),
+        ("/callback?code=c&state=s&iss=https://other", .failure(.issuerMismatch)),
+        ("/callback?code=c&state=s&iss=https://t3&iss=https://t3", .failure(.duplicateParameter)),
+        ("/callback?code=&state=s&iss=https://t3", .failure(.missingCode)),
+        ("/callback?state=s&iss=https://t3", .failure(.missingCode)),
+        ("/callback?error=access_denied&state=s&iss=https://t3", .failure(.denied)),
+        ("/other?code=c&state=s&iss=https://t3", .failure(.wrongRedirect)),
+        ("//localhost:9/callback?code=c&state=s&iss=https://t3", .failure(.wrongRedirect)),
+    ] as [(String, Result<String, T3CallbackError>)])
+    func callback(target: String, expected: Result<String, T3CallbackError>) throws {
+        let redirect = try #require(URL(string: "http://127.0.0.1:9/callback"))
+        let url = try #require(URL(string: target, relativeTo: redirect)?.absoluteURL)
+        #expect(T3Callback.validateCallback(
+            url, redirect: redirect, state: "s", issuer: "https://t3"
+        ) == expected)
+    }
+
+    struct MatchRow {
+        var name: String
+        var hosts: [HostTelemetry]
+        var environments: [T3EnvironmentInfo]
+        var expected: [String: T3HostSessionState]
+    }
+
+    static let matchRows = [
+        MatchRow(
+            name: "FQDN beats short hostname on another host",
+            hosts: [HostTelemetry(id: "a", nodeName: "a", tailscaleDNS: "Studio.one.ts.net."),
+                    HostTelemetry(id: "b", nodeName: "studio")],
+            environments: [T3EnvironmentInfo(id: "e", label: "x", hostname: "studio.one.ts.net")],
+            expected: ["a": .count(1)]
+        ),
+        MatchRow(
+            name: "Short hostname beats label",
+            hosts: [HostTelemetry(id: "a", nodeName: "studio"),
+                    HostTelemetry(id: "b", nodeName: "mini")],
+            environments: [T3EnvironmentInfo(id: "e", label: "mini", hostname: "Studio.local")],
+            expected: ["a": .count(1)]
+        ),
+        MatchRow(
+            name: "Two hosts share a short name",
+            hosts: [HostTelemetry(id: "a", nodeName: "x", tailscaleDNS: "studio.one.ts.net"),
+                    HostTelemetry(id: "b", nodeName: "y", tailscaleDNS: "studio.two.ts.net")],
+            environments: [T3EnvironmentInfo(id: "e", label: "x", hostname: "studio")],
+            expected: [:]
+        ),
+        MatchRow(
+            name: "Duplicate labels resolve by FQDN",
+            hosts: [HostTelemetry(id: "a", nodeName: "x", tailscaleDNS: "studio.one.ts.net"),
+                    HostTelemetry(id: "b", nodeName: "y", tailscaleDNS: "studio.two.ts.net")],
+            environments: [
+                T3EnvironmentInfo(id: "e", label: "studio", hostname: "studio.one.ts.net"),
+                T3EnvironmentInfo(id: "f", label: "studio", hostname: "studio.two.ts.net"),
+                T3EnvironmentInfo(id: "g", label: "studio"),
+            ],
+            expected: ["a": .count(1), "b": .count(1)]
+        ),
+        MatchRow(
+            name: "IP addresses have no short name",
+            hosts: [HostTelemetry(id: "a", nodeName: "100.64.0.1")],
+            environments: [T3EnvironmentInfo(id: "e", label: "x", hostname: "100.64.0.2")],
+            expected: [:]
+        ),
+        MatchRow(
+            name: "Display name is ignored",
+            hosts: [HostTelemetry(id: "a", nodeName: "node", displayName: "mini")],
+            environments: [T3EnvironmentInfo(id: "e", label: "mini")],
+            expected: [:]
+        ),
+    ]
+
+    @Test(arguments: matchRows)
+    func hostMatching(row: MatchRow) {
+        let environments = row.environments.map { info in
+            T3EnvironmentReading(
+                info: info, threads: .threads([T3ThreadSummary(threadId: "t", status: "running")])
+            )
+        }
+        let snapshot = T3FleetSnapshot(servers: [T3ServerReading(
+            serverID: "s", origin: "o", environmentID: "s", environments: environments
+        )])
+        #expect(snapshot.aggregateSessions(hosts: row.hosts) == row.expected, "\(row.name)")
+    }
+
+    struct SessionRow {
+        var name: String
+        var threads = T3ThreadReading.threads([])
+        var workflows = T3WorkflowReading.unsupported
+        var expected: T3HostSessionState
+    }
+
+    static let sessionRows = [
+        SessionRow(name: "Idle", expected: .count(0)),
+        SessionRow(
+            name: "Only active thread statuses count",
+            threads: .threads(["preparing", "starting", "running", "completed", "waiting"].map {
+                T3ThreadSummary(threadId: $0, status: $0)
+            }),
+            expected: .count(3)
+        ),
+        SessionRow(
+            name: "Agent steps count in running, waiting and paused runs",
+            workflows: .runs(["running", "waiting", "paused", "completed"].map {
+                T3WorkflowRunSummary(runId: $0, status: $0, steps: [
+                    T3WorkflowStepSummary(name: "agent"),
+                    T3WorkflowStepSummary(name: "step", kind: "step"),
+                    T3WorkflowStepSummary(name: "done", status: "completed"),
+                ])
+            }),
+            expected: .count(3)
+        ),
+        SessionRow(
+            name: "A listed thread and its step count once",
+            threads: .threads([T3ThreadSummary(threadId: "t", status: "running")]),
+            workflows: .runs([T3WorkflowRunSummary(runId: "r", status: "waiting", steps: [
+                T3WorkflowStepSummary(name: "one", threadId: "t", environmentId: "e"),
+                T3WorkflowStepSummary(name: "two", threadId: "u"),
+                T3WorkflowStepSummary(name: "elsewhere", threadId: "v", environmentId: "f"),
+            ])]),
+            expected: .count(2)
+        ),
+        SessionRow(
+            name: "Unbound steps are keyed by run, name and attempts",
+            workflows: .runs(["r", "r", "q"].map {
+                T3WorkflowRunSummary(runId: $0, status: "running", steps: [
+                    T3WorkflowStepSummary(name: "one"),
+                    T3WorkflowStepSummary(name: "one", attempts: 2),
+                ])
+            }),
+            expected: .count(4)
+        ),
+        SessionRow(name: "Unreachable", threads: .unavailable, expected: .unavailable),
+        SessionRow(
+            name: "Unreachable with running steps",
+            threads: .unavailable,
+            workflows: .runs([T3WorkflowRunSummary(
+                runId: "r", status: "running", steps: [T3WorkflowStepSummary(name: "one")]
+            )]),
+            expected: .unavailable
+        ),
+        SessionRow(
+            name: "Failed workflow listing",
+            threads: .threads([T3ThreadSummary(threadId: "t", status: "running")]),
+            workflows: .unavailable,
+            expected: .unavailable
+        ),
+    ]
+
+    @Test(arguments: sessionRows)
+    func sessionCounts(row: SessionRow) {
+        let info = T3EnvironmentInfo(id: "e", label: "studio")
+        let snapshot = T3FleetSnapshot(servers: [T3ServerReading(
+            serverID: "s", origin: "o", environmentID: "e",
+            environments: [T3EnvironmentReading(info: info, threads: row.threads)],
+            workflows: row.workflows
+        )])
+        let states = snapshot.aggregateSessions(hosts: [HostTelemetry(id: "studio")])
+        #expect(states == ["studio": row.expected], "\(row.name)")
+    }
+
+    @Test(arguments: [
+        ([nil], 1), ([1, 2, nil], 3), ([1, 1, nil], nil), ([1, 2, 1, nil], nil),
+    ] as [([Int?], Int?)])
+    func pagination(cursors: [Int?], expectedPages: Int?) async {
+        var page = 0
+        let items = try? await T3Pages.collect { (_: Int?) in
+            defer { page += 1 }
+            return ([page], cursors[page])
+        }
+        #expect(items?.count == expectedPages)
+    }
+}

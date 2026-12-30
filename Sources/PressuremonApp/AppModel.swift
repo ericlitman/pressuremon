@@ -15,10 +15,13 @@ final class AppModel: ObservableObject {
     @Published var lastUpdated: Date?
     @Published var hiddenHostIDs: Set<String>
     @Published var onboarding: Bool
+    @Published var showingSettings = false
     @Published var setupState: OnboardingState
-    private let preferences: PreferencesStore
+    let t3Sessions: T3SessionsModel
+    let preferences: PreferencesStore
     private let client = NetdataClient()
-    private let discovery = DiscoveryService()
+    let discovery = DiscoveryService()
+    var settingsDiscoveryTask: Task<Void, Never>?
     private var timer: Timer?
     private var refreshTask: Task<Void, Never>?
     private var refreshGeneration = 0
@@ -30,6 +33,7 @@ final class AppModel: ObservableObject {
     init() {
         let store = PreferencesStore()
         preferences = store
+        t3Sessions = T3SessionsModel(preferences: store)
         hiddenHostIDs = store.hiddenHostIDs
         onboarding = !store.onboardingComplete
         setupState = OnboardingState(launchAtLogin: Self.isLaunchAtLoginEnabled())
@@ -140,14 +144,7 @@ final class AppModel: ObservableObject {
         onboarding = false
     }
 
-    func openOnboarding() {
-        setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
-        lastError = nil
-        onboarding = true
-        Task { await refresh() }
-    }
-
-    private static func isLaunchAtLoginEnabled() -> Bool {
+    static func isLaunchAtLoginEnabled() -> Bool {
         SMAppService.mainApp.status == .enabled
     }
 
@@ -371,7 +368,7 @@ extension AppModel {
         setHosts(candidate.discoveredHosts, included: false)
     }
 
-    private func setHosts(_ hosts: [DiscoveredHost], included: Bool) {
+    func setHosts(_ hosts: [DiscoveredHost], included: Bool) {
         for host in hosts {
             hiddenHostIDs.remove(host.nodeName)
             if included {

@@ -3,6 +3,7 @@ import SwiftUI
 
 private enum PanelColumns {
     static let metric: CGFloat = 92
+    static let sessions: CGFloat = 80
     static let alert: CGFloat = 24
     static let spacing: CGFloat = 10
     static let inset: CGFloat = 14
@@ -10,6 +11,7 @@ private enum PanelColumns {
 
 struct PulseStripView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var t3Sessions: T3SessionsModel
     @State private var processSort = ProcessSort.cpu
 
     var body: some View {
@@ -30,13 +32,16 @@ struct PulseStripView: View {
                 .padding(.horizontal, 7).padding(.vertical, 2)
                 .background(Theme.hover, in: Capsule())
             Spacer()
-            Button { Task { await model.refresh() } } label: {
+            Button {
+                t3Sessions.updatePolling()
+                Task { await model.refresh() }
+            } label: {
                 Image(systemName: "arrow.clockwise")
                     .symbolEffect(.rotate, isActive: model.isRefreshing)
             }
             .disabled(model.isRefreshing)
             .accessibilityLabel("Refresh")
-            Button { model.openOnboarding() } label: { Image(systemName: "gearshape") }
+            Button { model.openSettings() } label: { Image(systemName: "gearshape") }
                 .accessibilityLabel("Settings")
         }
         .buttonStyle(.borderless)
@@ -50,6 +55,9 @@ struct PulseStripView: View {
             ForEach(["CPU", "MEMORY", "DISK /"], id: \.self) { title in
                 Text(title).frame(width: PanelColumns.metric, alignment: .leading)
             }
+            if t3Sessions.showsColumn {
+                Text("T3 SESSIONS").frame(width: PanelColumns.sessions, alignment: .leading)
+            }
             Color.clear.frame(width: PanelColumns.alert, height: 1)
         }
         .font(.system(size: 10.5, weight: .semibold))
@@ -61,12 +69,18 @@ struct PulseStripView: View {
     }
 
     private var hostList: some View {
-        ScrollViewReader { proxy in
+        let sessions = t3Sessions.showsColumn
+            ? t3Sessions.snapshot.aggregateSessions(hosts: model.snapshot.hosts) : nil
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(visibleHosts) { host in
                         VStack(spacing: 0) {
-                            HostPulseRow(host: host, expanded: model.expandedID == host.id) {
+                            HostPulseRow(
+                                host: host,
+                                sessions: sessions.map { $0[host.id] ?? .unavailable },
+                                expanded: model.expandedID == host.id
+                            ) {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     model.toggleExpanded(host.id)
                                 } completion: {
@@ -129,6 +143,7 @@ struct PulseStripView: View {
 
 private struct HostPulseRow: View {
     let host: HostTelemetry
+    let sessions: T3HostSessionState?
     let expanded: Bool
     let action: () -> Void
     @State private var isHovered = false
@@ -161,6 +176,9 @@ private struct HostPulseRow: View {
                     percent: host.disk.percentUsed,
                     detail: host.disk.freeGB.map { String(format: "%.0f GB free", $0) }
                 )
+                if let sessions {
+                    SessionCell(state: sessions)
+                }
                 Color.clear
                     .frame(width: PanelColumns.alert)
                     .overlay(alignment: .trailing) { AlertBadge(alerts: host.alerts) }
@@ -222,6 +240,30 @@ private struct MetricCell: View {
 
     private var percentText: String {
         percent.map { String(format: "%.0f%%", $0) } ?? "—"
+    }
+}
+
+private struct SessionCell: View {
+    let state: T3HostSessionState
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12, weight: isActive ? .semibold : .regular).monospacedDigit())
+            .foregroundStyle(isActive ? Theme.textPrimary : Theme.textMuted)
+            .frame(width: PanelColumns.sessions, alignment: .leading)
+            .accessibilityLabel("T3 Sessions")
+            .accessibilityValue(text)
+    }
+
+    private var text: String {
+        switch state {
+        case let .count(count): "\(count)"
+        case .unavailable: "—"
+        }
+    }
+
+    private var isActive: Bool {
+        state != .count(0) && state != .unavailable
     }
 }
 
