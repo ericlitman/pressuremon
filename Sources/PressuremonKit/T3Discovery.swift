@@ -36,6 +36,13 @@ public enum T3Discovery {
         return T3EnvironmentInfo(id: descriptor.environmentId, label: descriptor.label)
     }
 
+    static func verifyLoopback(_ server: T3SavedServer) async throws {
+        guard server.endpointURL.isLoopback else { return }
+        guard try await environment(at: server.endpointURL).id == server.environmentID else {
+            throw T3Error.mismatch
+        }
+    }
+
     @concurrent public static func createPairingCode(
         ttl: String, label: String, scope: String
     ) async throws -> T3PairingCode {

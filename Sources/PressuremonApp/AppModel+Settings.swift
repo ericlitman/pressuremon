@@ -9,15 +9,10 @@ extension AppModel {
     }
 
     var monitoredHosts: [DiscoveredHost] {
-        guard snapshot.hosts.isEmpty else {
-            return snapshot.hosts.map {
-                DiscoveredHost(
-                    id: $0.id, nodeName: $0.nodeName, status: $0.status,
-                    operatingSystem: $0.operatingSystem, hardware: $0.hardware
-                )
-            }
-        }
-        return monitoredServer?.discoveredHosts ?? []
+        guard let server = monitoredServer else { return [] }
+        return server.discoveredHosts.isEmpty
+            ? DiscoveryCandidate(baseURL: server.baseURL, snapshot: snapshot).discoveredHosts
+            : server.discoveredHosts
     }
 
     func openSettings() {
@@ -43,7 +38,13 @@ extension AppModel {
             async let tailscale = discovery.probeTailscale()
             let found = await direct
             let others = await tailscale.candidates.filter { !known.contains($0.baseURL) }
-            guard !Task.isCancelled, let ranked = try? discovery.rank(found + others) else {
+            let discovered = found + others
+            let retained = setupState.candidates.filter { candidate in
+                !discovered.contains { $0.id == candidate.id }
+                    && (manualCandidateIDs.contains(candidate.id)
+                        || candidate.baseURL == preferences.selectedParentURL)
+            }
+            guard !Task.isCancelled, let ranked = try? discovery.rank(discovered + retained) else {
                 return
             }
             setupState.candidates = ranked

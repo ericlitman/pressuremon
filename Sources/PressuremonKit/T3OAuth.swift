@@ -53,8 +53,9 @@ public enum T3OAuth {
     }
 
     @concurrent public static func authorize(
-        _ endpoint: URL, open: @Sendable (URL) async throws -> Void
+        _ server: T3SavedServer, open: @Sendable (URL) async throws -> Void
     ) async throws -> T3Grant {
+        let endpoint = server.endpointURL
         let metadata = try await metadata(for: endpoint)
         let listener = try T3CallbackListener()
         defer { listener.cancel() }
@@ -69,8 +70,7 @@ public enum T3OAuth {
             "code_challenge": base64URL(Data(SHA256.hash(data: Data(verifier.utf8)))),
             "code_challenge_method": "S256",
         ]) { $1 }
-        try await open(metadata.authorizationEndpoint
-            .appending(queryItems: query.map(URLQueryItem.init)))
+        try await open(authorizationURL(metadata.authorizationEndpoint, query))
         let code = try await T3Callback.validateCallback(
             listener.callback(), redirect: redirect, state: state, issuer: metadata.issuer
         ).get()
@@ -78,16 +78,30 @@ public enum T3OAuth {
             "grant_type": "authorization_code", "code": code, "code_verifier": verifier,
         ]) { $1 }, clientID: clientID, metadata: metadata)
         guard grant.scope == scope else {
-            _ = await revoke(grant)
+            _ = await revoke(grant, from: server)
             throw T3Error.notReadOnly
         }
         return grant
     }
 
-    @concurrent public static func revoke(_ grant: T3Grant) async -> Bool {
-        guard let endpoint = grant.revocationEndpoint else { return false }
-        let request = form(endpoint, ["token": grant.accessToken, "client_id": grant.clientID])
-        return await (try? T3HTTP.data(request)) != nil
+    @concurrent public static func revoke(
+        _ grant: T3Grant, from server: T3SavedServer
+    ) async -> Bool {
+        guard let endpoint = grant.revocationEndpoint,
+              await (try? T3Discovery.verifyLoopback(server)) != nil else { return false }
+        var isRevoked = true
+        for (hint, token) in [
+            ("refresh_token", grant.refreshToken), ("access_token", grant.accessToken),
+        ] {
+            guard let token else { continue }
+            let request = form(endpoint, [
+                "token": token, "token_type_hint": hint, "client_id": grant.clientID,
+            ])
+            if await (try? T3HTTP.data(request)) == nil {
+                isRevoked = false
+            }
+        }
+        return isRevoked
     }
 
     private static func register(_ endpoint: URL, redirect: URL) async throws -> String {
@@ -128,17 +142,27 @@ public enum T3OAuth {
         )
     }
 
+    static func authorizationURL(_ endpoint: URL, _ fields: [String: String]) -> URL {
+        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: true)!
+        components.percentEncodedQuery = [components.percentEncodedQuery, formEncoded(fields)]
+            .compactMap(\.self).joined(separator: "&")
+        return components.url!
+    }
+
     private static func form(_ endpoint: URL, _ fields: [String: String]) -> URLRequest {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue(
             "application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type"
         )
-        let pairs = fields.map { name, value in
-            name + "=" + value.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
-        }
-        request.httpBody = Data(pairs.joined(separator: "&").utf8)
+        request.httpBody = Data(formEncoded(fields).utf8)
         return request
+    }
+
+    private static func formEncoded(_ fields: [String: String]) -> String {
+        fields.map { name, value in
+            name + "=" + value.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        }.joined(separator: "&")
     }
 
     private static func randomToken() -> String {
@@ -246,6 +270,7 @@ private final class T3CallbackListener: Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, _ in
             guard let data else { return connection.cancel() }
             let request = received + data
+            guard request.count <= 65536 else { return connection.cancel() }
             guard request.contains(UInt8(ascii: "\n")) else {
                 return done ? connection.cancel()
                     : receive(on: connection, after: request, deliver: deliver)

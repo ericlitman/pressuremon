@@ -180,5 +180,6 @@ extension AppModel {
             }
         }
         preferences.hiddenHostIDs = hiddenHostIDs
+        collapseHiddenDrawer()
     }
 }

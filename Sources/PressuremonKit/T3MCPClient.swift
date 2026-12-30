@@ -12,9 +12,13 @@ final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 }
 
 enum T3HTTP {
-    private static let session = URLSession(
-        configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil
-    )
+    private static let session = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        return URLSession(
+            configuration: configuration, delegate: NoRedirectDelegate(), delegateQueue: nil
+        )
+    }()
 
     static func json<Value: Decodable>(_ request: URLRequest) async throws -> Value {
         let decoder = JSONDecoder()
@@ -80,7 +84,7 @@ public actor T3MCPClient {
     private static let protocolVersion = "2025-06-18"
     private let server: T3SavedServer
     private let grant: T3Grant
-    private var sessionID: String?
+    private var session: Task<String, Error>?
     private var sequence = 0
 
     public init(server: T3SavedServer, grant: T3Grant) throws {
@@ -104,27 +108,35 @@ public actor T3MCPClient {
         _ = try await T3HTTP.data(request([
             "jsonrpc": "2.0", "method": "notifications/initialized",
         ], sessionID: sessionID))
-        self.sessionID = sessionID
         return sessionID
+    }
+
+    private func session(replacing expired: Task<String, Error>? = nil) -> Task<String, Error> {
+        if let session, session != expired {
+            return session
+        }
+        let session = Task {
+            do {
+                return try await initialize()
+            } catch {
+                self.session = nil
+                throw error
+            }
+        }
+        self.session = session
+        return session
     }
 
     private func send<Value: Decodable>(
         _ method: String, _ params: [String: Any]
     ) async throws -> Value {
-        let current = if let sessionID {
-            sessionID
-        } else {
-            try await initialize()
-        }
+        let current = session()
+        let sessionID = try await current.value
         do {
-            return try await post(method, params, sessionID: current).0
+            return try await post(method, params, sessionID: sessionID).0
         } catch T3Error.sessionExpired {
-            let renewed = if let sessionID, sessionID != current {
-                sessionID
-            } else {
-                try await initialize()
-            }
-            return try await post(method, params, sessionID: renewed).0
+            let renewedID = try await session(replacing: current).value
+            return try await post(method, params, sessionID: renewedID).0
         }
     }
 
@@ -199,6 +211,7 @@ extension T3MCPClient {
         struct Current: Decodable { var environmentId: String; var label: String }
         struct Link: Decodable { var environmentId: String; var label: String; var status: String }
         struct Links: Decodable { var links: [Link] }
+        try await T3Discovery.verifyLoopback(server)
         let current: Current = try await call("t3_environment_read")
         guard current.environmentId == server.environmentID else { throw T3Error.mismatch }
         let links: Links = try await call("t3_environment_links")
@@ -224,7 +237,7 @@ extension T3MCPClient {
             return environments
         }
         return try await T3ServerReading(
-            serverID: server.id, origin: grant.issuer, environmentID: own.id,
+            serverID: server.id, environmentID: own.id,
             environments: environments, workflows: workflows
         )
     }
@@ -300,26 +313,11 @@ public actor T3FleetCollector {
 
     public init() {}
 
-    public func collect(_ servers: [T3SavedServer]) async throws -> T3FleetSnapshot {
-        let readings = await withTaskGroup(of: T3ServerReading.self) { group in
-            for server in servers {
-                group.addTask { await self.reading(of: server) }
-            }
-            var readings: [T3ServerReading] = []
-            for await reading in group {
-                readings.append(reading)
-            }
-            return readings
-        }
-        try Task.checkCancellation()
-        return T3FleetSnapshot(servers: readings)
-    }
-
     public func forget(_ serverID: T3SavedServer.ID) {
         clients[serverID] = nil
     }
 
-    private func reading(of server: T3SavedServer) async -> T3ServerReading {
+    public func collect(_ server: T3SavedServer) async -> T3ServerReading {
         do {
             return try await client(for: server).collect()
         } catch {
@@ -329,8 +327,7 @@ public actor T3FleetCollector {
                 id: server.environmentID, label: server.label, hostname: server.hostname
             )
             return T3ServerReading(
-                serverID: server.id, origin: T3HTTP.origin(of: server.endpointURL),
-                environmentID: server.environmentID,
+                serverID: server.id, environmentID: server.environmentID,
                 environments: [T3EnvironmentReading(info: info, threads: .unavailable)],
                 workflows: .unavailable, failure: failure
             )

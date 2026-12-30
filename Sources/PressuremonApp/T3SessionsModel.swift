@@ -21,7 +21,8 @@ final class T3SessionsModel: ObservableObject {
     private let keychain = T3KeychainStore()
     private let collector = T3FleetCollector()
     private var popoverIsOpen = false
-    private var polling: Task<Void, Never>?
+    private var polling: [Task<Void, Never>] = []
+    private var disconnecting: Set<T3SavedServer.ID> = []
     private var discovering: Task<Void, Never>?
     private var connection: Task<Void, Never>?
 
@@ -52,22 +53,30 @@ final class T3SessionsModel: ObservableObject {
     }
 
     func updatePolling() {
-        polling?.cancel()
-        polling = nil
-        guard popoverIsOpen, showsColumn, !servers.isEmpty else { return }
-        polling = Task {
-            while !Task.isCancelled {
-                let started = ContinuousClock.now
-                if let updated = try? await collector.collect(servers), !Task.isCancelled {
-                    snapshot = updated
-                }
-                try? await Task.sleep(until: started + .seconds(15), clock: .continuous)
-            }
+        for poll in polling {
+            poll.cancel()
+        }
+        polling = []
+        guard popoverIsOpen, showsColumn else { return }
+        polling = servers.filter { !disconnecting.contains($0.id) }.map { server in
+            Task { await poll(server) }
+        }
+    }
+
+    private func poll(_ server: T3SavedServer) async {
+        while !Task.isCancelled {
+            let started = ContinuousClock.now
+            let reading = await collector.collect(server)
+            guard !Task.isCancelled else { return }
+            snapshot.servers.removeAll { $0.serverID == server.id }
+            snapshot.servers.append(reading)
+            try? await Task.sleep(until: started + .seconds(15), clock: .continuous)
         }
     }
 
     func discoverLocal() {
         discovering?.cancel()
+        localDiscovery = .searching
         discovering = Task {
             do {
                 let found = try await T3Discovery.discover()
@@ -85,31 +94,31 @@ extension T3SessionsModel {
     func connectLocal() {
         guard case let .found(local) = localDiscovery else { return }
         connect(.local) { [self] in
+            let server = T3SavedServer(
+                label: local.environment.label, endpointURL: local.endpointURL,
+                kind: .local, environmentID: local.environment.id
+            )
+            try requireUnconnected(server)
             let code = try await T3Discovery.createPairingCode(
                 ttl: "2m", label: "Pressuremon", scope: T3OAuth.scope
             )
             try Task.checkCancellation()
             let change = copy(code)
             defer { clearPasteboard(ifStillAt: change) }
-            try await enroll(T3SavedServer(
-                label: local.environment.label, endpointURL: local.endpointURL,
-                kind: .local, environmentID: local.environment.id
-            ))
+            try await enroll(server)
         }
     }
 
     func connectRemote() {
         connect(.remote) { [self] in
             let endpoint = try T3Endpoint.parseRemoteEndpoint(remoteAddress).get()
-            guard !servers.contains(where: { $0.endpointURL == endpoint }) else {
-                notices[.remote] = "Already connected."
-                return
-            }
             let environment = try await T3Discovery.environment(at: endpoint)
-            try await enroll(T3SavedServer(
+            let server = T3SavedServer(
                 label: environment.label, endpointURL: endpoint,
                 kind: .remote, environmentID: environment.id
-            ))
+            )
+            try requireUnconnected(server)
+            try await enroll(server)
             remoteAddress = ""
         }
     }
@@ -119,20 +128,24 @@ extension T3SessionsModel {
     }
 
     func disconnect(_ server: T3SavedServer) {
-        servers.removeAll { $0.id == server.id }
-        preferences.t3Servers = servers
-        snapshot.servers.removeAll { $0.serverID == server.id }
+        guard disconnecting.insert(server.id).inserted else { return }
         notices[server.kind] = nil
         updatePolling()
         Task {
-            await collector.forget(server.id)
             let grant = try? await keychain.read(server.id)
             do {
                 try await keychain.delete(server.id)
             } catch {
+                disconnecting.remove(server.id)
                 notices[server.kind] = error.localizedDescription
+                updatePolling()
+                return
             }
-            guard let grant, await T3OAuth.revoke(grant) else {
+            servers.removeAll { $0.id == server.id }
+            preferences.t3Servers = servers
+            snapshot.servers.removeAll { $0.serverID == server.id }
+            disconnecting.remove(server.id)
+            guard let grant, await T3OAuth.revoke(grant, from: server) else {
                 notices[server.kind] =
                     "Disconnected, but \(server.label) didn’t confirm that access was revoked."
                 return
@@ -157,18 +170,26 @@ extension T3SessionsModel {
         }
     }
 
+    private func requireUnconnected(_ server: T3SavedServer) throws {
+        guard !servers.contains(where: {
+            $0.id == server.id || $0.environmentID == server.environmentID
+        }) else { throw T3Error.alreadyConnected }
+    }
+
     private func enroll(_ server: T3SavedServer) async throws {
-        let grant = try await T3OAuth.authorize(server.endpointURL) { url in
+        let grant = try await T3OAuth.authorize(server) { url in
             guard NSWorkspace.shared.open(url) else { throw T3Error.unreachable }
         }
         do {
             try Task.checkCancellation()
             try await keychain.write(grant, for: server.id)
+            await collector.forget(server.id)
+            try Task.checkCancellation()
         } catch {
-            Task { await T3OAuth.revoke(grant) }
+            try? await keychain.delete(server.id)
+            Task { await T3OAuth.revoke(grant, from: server) }
             throw error
         }
-        await collector.forget(server.id)
         servers.append(server)
         preferences.t3Servers = servers
         if !preferences.t3AutoEnabledOnce {

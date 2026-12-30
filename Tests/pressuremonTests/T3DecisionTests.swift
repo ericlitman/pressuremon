@@ -106,7 +106,7 @@ struct T3DecisionTests {
             )
         }
         let snapshot = T3FleetSnapshot(servers: [T3ServerReading(
-            serverID: "s", origin: "o", environmentID: "s", environments: environments
+            serverID: "s", environmentID: "s", environments: environments
         )])
         #expect(snapshot.aggregateSessions(hosts: row.hosts) == row.expected, "\(row.name)")
     }
@@ -179,12 +179,79 @@ struct T3DecisionTests {
     func sessionCounts(row: SessionRow) {
         let info = T3EnvironmentInfo(id: "e", label: "studio")
         let snapshot = T3FleetSnapshot(servers: [T3ServerReading(
-            serverID: "s", origin: "o", environmentID: "e",
+            serverID: "s", environmentID: "e",
             environments: [T3EnvironmentReading(info: info, threads: row.threads)],
             workflows: row.workflows
         )])
         let states = snapshot.aggregateSessions(hosts: [HostTelemetry(id: "studio")])
         #expect(states == ["studio": row.expected], "\(row.name)")
+    }
+
+    struct ServerRow {
+        var name: String
+        var servers: [T3ServerReading]
+        var expected: [String: T3HostSessionState]
+    }
+
+    static func server(
+        _ id: String, environmentID: String = "e", linked: [String] = [],
+        threads: T3ThreadReading = .threads([T3ThreadSummary(threadId: "t", status: "running")]),
+        workflows: T3WorkflowReading
+    ) -> T3ServerReading {
+        T3ServerReading(
+            serverID: id, environmentID: environmentID,
+            environments: ([environmentID] + linked).map {
+                T3EnvironmentReading(info: T3EnvironmentInfo(id: $0, label: $0), threads: threads)
+            },
+            workflows: workflows
+        )
+    }
+
+    static let unboundRun = T3WorkflowReading.runs([T3WorkflowRunSummary(
+        runId: "r", status: "running", steps: [T3WorkflowStepSummary(name: "one")]
+    )])
+
+    static let serverRows = [
+        ServerRow(
+            name: "A failed workflow listing covers linked environments",
+            servers: [server("a", linked: ["f"], workflows: .unavailable)],
+            expected: ["e": .unavailable, "f": .unavailable]
+        ),
+        ServerRow(
+            name: "An unbound step seen from two servers counts once",
+            servers: [server("a", workflows: unboundRun), server("b", workflows: unboundRun)],
+            expected: ["e": .count(2)]
+        ),
+        ServerRow(
+            name: "A failed server keeps a healthy reading of the same environment",
+            servers: [server("a", workflows: unboundRun),
+                      server("b", threads: .unavailable, workflows: .unavailable)],
+            expected: ["e": .count(2)]
+        ),
+        ServerRow(
+            name: "A healthy server without thread access leaves the reading incomplete",
+            servers: [server("a", threads: .unavailable, workflows: unboundRun),
+                      server("b", workflows: .unavailable)],
+            expected: ["e": .unavailable]
+        ),
+    ]
+
+    @Test(arguments: serverRows)
+    func serverPrecedence(row: ServerRow) {
+        let snapshot = T3FleetSnapshot(servers: row.servers)
+        let states = snapshot.aggregateSessions(hosts: ["e", "f"].map { HostTelemetry(id: $0) })
+        #expect(states == row.expected, "\(row.name)")
+    }
+
+    @Test(arguments: [
+        ("https://t3/authorize", "https://t3/authorize?state=a%2Bb%2F%26%3D%20c"),
+        ("https://t3/authorize?x=1", "https://t3/authorize?x=1&state=a%2Bb%2F%26%3D%20c"),
+    ])
+    func authorizationQuery(endpoint: String, expected: String) throws {
+        let url = try T3OAuth.authorizationURL(
+            #require(URL(string: endpoint)), ["state": "a+b/&= c"]
+        )
+        #expect(url.absoluteString == expected)
     }
 
     @Test(arguments: [

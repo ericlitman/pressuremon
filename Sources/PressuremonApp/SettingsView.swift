@@ -7,17 +7,25 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     let t3Sessions: T3SessionsModel
     @State private var tab = Tab.general
+    @State private var isConnectingManually = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             switch tab {
-            case .general: GeneralSettingsTab(model: model)
+            case .general:
+                GeneralSettingsTab(model: model, isConnectingManually: $isConnectingManually)
             case .t3Sessions: T3SettingsTab(t3Sessions: t3Sessions)
             }
             footer
         }
         .font(.system(size: 12.5))
+        .onChange(of: model.setupState.manualProbedCandidate) { _, candidate in
+            guard let candidate else { return }
+            isConnectingManually = false
+            model.connectManualCandidate()
+            model.startMonitoring(candidate)
+        }
     }
 
     private var header: some View {
@@ -59,7 +67,7 @@ struct SettingsView: View {
 
 private struct GeneralSettingsTab: View {
     @ObservedObject var model: AppModel
-    @State private var isConnectingManually = false
+    @Binding var isConnectingManually: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -76,14 +84,6 @@ private struct GeneralSettingsTab: View {
         }
         .padding(16)
         .frame(maxHeight: .infinity, alignment: .top)
-        .onChange(of: model.setupState.manualProbedCandidate) { _, candidate in
-            guard let candidate else { return }
-            isConnectingManually = false
-            model.setupState.manualURL = ""
-            model.setupState.candidates.removeAll { $0.id == candidate.id }
-            model.setupState.candidates.append(candidate)
-            model.startMonitoring(candidate)
-        }
     }
 
     private var serverCard: some View {
@@ -158,6 +158,7 @@ private struct GeneralSettingsTab: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .autocorrectionDisabled()
                     .onSubmit { model.probeManualServer() }
+                    .onChange(of: model.setupState.manualURL) { model.clearManualProbe() }
                 Button("Connect") { model.probeManualServer() }
                     .buttonStyle(.bordered)
                     .disabled(

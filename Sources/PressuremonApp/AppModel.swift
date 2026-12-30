@@ -80,7 +80,7 @@ final class AppModel: ObservableObject {
             snapshot = updated
             lastUpdated = updated.collectedAt
             lastError = nil
-            refreshExpandedDrawer(with: updated)
+            refreshExpandedDrawer()
         } catch {
             guard isCurrent(generation) else { return }
             lastError = error.localizedDescription
@@ -100,17 +100,7 @@ final class AppModel: ObservableObject {
         preferences.onboardingComplete = true
         onboarding = false
         lastError = nil
-        if sameServer {
-            if let expandedID {
-                let isVisible = snapshot.hosts.contains {
-                    $0.id == expandedID && !isHidden(id: $0.id, nodeName: $0.nodeName)
-                }
-                if !isVisible {
-                    self.expandedID = nil
-                    cancelDrilldown(expandedID)
-                }
-            }
-        } else {
+        if !sameServer {
             cancelAllDrilldowns()
             snapshot = FleetSnapshot()
             expandedID = nil
@@ -144,6 +134,14 @@ final class AppModel: ObservableObject {
         }
         expandedID = id
         startDrilldown(for: host)
+    }
+
+    func collapseHiddenDrawer() {
+        guard let expandedID, !snapshot.hosts.contains(where: {
+            $0.id == expandedID && !isHidden(id: $0.id, nodeName: $0.nodeName)
+        }) else { return }
+        self.expandedID = nil
+        cancelDrilldown(expandedID)
     }
 
     private func cancelRefresh() {
@@ -203,13 +201,10 @@ final class AppModel: ObservableObject {
 }
 
 private extension AppModel {
-    func refreshExpandedDrawer(with snapshot: FleetSnapshot) {
-        guard let expandedID else { return }
+    func refreshExpandedDrawer() {
+        collapseHiddenDrawer()
         if let host = snapshot.hosts.first(where: { $0.id == expandedID }) {
             startDrilldown(for: host)
-        } else {
-            self.expandedID = nil
-            cancelDrilldown(expandedID)
         }
     }
 

@@ -105,17 +105,15 @@ public struct T3EnvironmentReading: Sendable, Equatable {
 
 public struct T3ServerReading: Sendable, Equatable {
     public var serverID: String
-    public var origin: String
     public var environmentID: String
     public var environments: [T3EnvironmentReading]
     public var workflows: T3WorkflowReading
     public var failure: T3Error?
-    public init(serverID: String, origin: String, environmentID: String,
+    public init(serverID: String, environmentID: String,
                 environments: [T3EnvironmentReading], workflows: T3WorkflowReading = .unsupported,
                 failure: T3Error? = nil)
     {
         self.serverID = serverID
-        self.origin = origin
         self.environmentID = environmentID
         self.environments = environments
         self.workflows = workflows
@@ -132,7 +130,7 @@ public struct T3FleetSnapshot: Sendable, Equatable {
 
 public enum T3Error: LocalizedError, Sendable, Equatable {
     case notFound, stopped, mismatch, unreachable, invalidResponse
-    case expired, denied, notReadOnly, sessionExpired, repeatedCursor
+    case expired, denied, notReadOnly, sessionExpired, repeatedCursor, alreadyConnected
     case keychain(Int32)
 
     public var errorDescription: String? {
@@ -146,6 +144,7 @@ public enum T3Error: LocalizedError, Sendable, Equatable {
         case .denied: "T3 denied access."
         case .notReadOnly: "Choose read-only access when you approve Pressuremon in T3."
         case .sessionExpired: "The T3 session expired."
+        case .alreadyConnected: "Already connected."
         case let .keychain(status): "Keychain error \(status)."
         }
     }
