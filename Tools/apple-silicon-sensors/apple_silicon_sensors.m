@@ -171,25 +171,45 @@ static int preferred_sensor_name(const char *name) {
            strncmp(name, "GPU MTR Temp", 12) == 0;
 }
 
-static int read_temperature(double *average, double *maximum) {
-    *average = 0.0;
-    *maximum = 0.0;
+typedef struct {
+    IOHIDEventSystemClientRef system;
+} TemperatureSampler;
 
+static int temperature_sampler_init(TemperatureSampler *sampler) {
+    memset(sampler, 0, sizeof(*sampler));
     CFDictionaryRef matching = thermal_matching();
-    IOHIDEventSystemClientRef system = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
-    if (matching == NULL || system == NULL) {
+    sampler->system = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
+    if (matching == NULL || sampler->system == NULL) {
         if (matching != NULL) {
             CFRelease(matching);
         }
-        if (system != NULL) {
-            CFRelease(system);
+        if (sampler->system != NULL) {
+            CFRelease(sampler->system);
+            sampler->system = NULL;
         }
         return 0;
     }
-
-    IOHIDEventSystemClientSetMatching(system, matching);
-    CFArrayRef services = IOHIDEventSystemClientCopyServices(system);
+    IOHIDEventSystemClientSetMatching(sampler->system, matching);
     CFRelease(matching);
+    return 1;
+}
+
+static void temperature_sampler_destroy(TemperatureSampler *sampler) {
+    if (sampler->system != NULL) {
+        CFRelease(sampler->system);
+        sampler->system = NULL;
+    }
+}
+
+static int read_temperature(TemperatureSampler *sampler, double *average, double *maximum) {
+    *average = 0.0;
+    *maximum = 0.0;
+
+    if (sampler->system == NULL && !temperature_sampler_init(sampler)) {
+        return 0;
+    }
+
+    CFArrayRef services = IOHIDEventSystemClientCopyServices(sampler->system);
 
     double preferred_sum = 0.0;
     double preferred_maximum = 0.0;
@@ -222,8 +242,6 @@ static int read_temperature(double *average, double *maximum) {
         }
         CFRelease(services);
     }
-    CFRelease(system);
-
     if (preferred_count > 0) {
         *average = preferred_sum / (double)preferred_count;
         *maximum = preferred_maximum;
@@ -422,6 +440,36 @@ static void read_power_delta(CFDictionaryRef delta, double seconds, PowerValues 
     }
 }
 
+static void expected_power_channels(CFMutableDictionaryRef subscribed,
+                                    int *expects_ane,
+                                    int *expects_dram) {
+    *expects_ane = 0;
+    *expects_dram = 0;
+    CFArrayRef channels = (CFArrayRef)CFDictionaryGetValue(subscribed, CFSTR("IOReportChannels"));
+    if (channels == NULL || CFGetTypeID(channels) != CFArrayGetTypeID()) {
+        return;
+    }
+
+    CFIndex count = CFArrayGetCount(channels);
+    for (CFIndex index = 0; index < count; index++) {
+        CFDictionaryRef channel = (CFDictionaryRef)CFArrayGetValueAtIndex(channels, index);
+        char name[256];
+        char unit[32];
+        channel_name(IOReportChannelGetChannelName(channel), name, sizeof(name));
+        channel_name(IOReportChannelGetUnitLabel(channel), unit, sizeof(unit));
+        double multiplier = 0.0;
+        if (!energy_unit(unit, &multiplier)) {
+            continue;
+        }
+        if (strncmp(name, "ANE", 3) == 0) {
+            *expects_ane = 1;
+        }
+        if (strncmp(name, "DRAM", 4) == 0) {
+            *expects_dram = 1;
+        }
+    }
+}
+
 typedef struct {
     IOReportSubscriptionRef subscription;
     CFMutableDictionaryRef subscribed;
@@ -429,6 +477,8 @@ typedef struct {
     uint64_t previous_sample_time;
     AppleSMC smc;
     int has_smc;
+    int expects_ane;
+    int expects_dram;
 } PowerSampler;
 
 static int power_sampler_init(PowerSampler *sampler) {
@@ -460,6 +510,7 @@ static int power_sampler_init(PowerSampler *sampler) {
         }
         return sampler->has_smc;
     }
+    expected_power_channels(sampler->subscribed, &sampler->expects_ane, &sampler->expects_dram);
     return 1;
 }
 
@@ -478,9 +529,11 @@ static void apply_apple_smc_power(const AppleSMC *smc, PowerValues *values) {
     }
 }
 
-static void compute_soc(PowerValues *values) {
-    if (values->has_cpu && values->has_gpu && values->has_ane && values->has_dram) {
-        values->soc = values->cpu + values->gpu + values->ane + values->dram;
+static void compute_soc(PowerValues *values, int expects_ane, int expects_dram) {
+    if (values->has_cpu && values->has_gpu && (!expects_ane || values->has_ane) &&
+        (!expects_dram || values->has_dram)) {
+        values->soc = values->cpu + values->gpu + (values->has_ane ? values->ane : 0.0) +
+                      (values->has_dram ? values->dram : 0.0);
         values->has_soc = 1;
     }
 }
@@ -521,7 +574,7 @@ static int power_sampler_sample(PowerSampler *sampler, PowerValues *values) {
     if (sampler->has_smc) {
         apply_apple_smc_power(&sampler->smc, values);
     }
-    compute_soc(values);
+    compute_soc(values, sampler->expects_ane, sampler->expects_dram);
     CFRelease(delta);
     return values->has_cpu || values->has_gpu || values->has_ane || values->has_dram ||
            values->has_system;
@@ -649,8 +702,8 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        if (update_every < 1) {
-            update_every = 1;
+        if (update_every < 5) {
+            update_every = 5;
         }
 
         signal(SIGPIPE, SIG_IGN);
@@ -667,6 +720,8 @@ int main(int argc, char **argv) {
             PowerValues ignored;
             power_sampler_sample(&sampler, &ignored);
         }
+        TemperatureSampler temperature_sampler;
+        temperature_sampler_init(&temperature_sampler);
 
         emit_charts(update_every);
         uint64_t deadline = monotonic_nanoseconds() + 250000000ULL;
@@ -683,7 +738,7 @@ int main(int argc, char **argv) {
 
             double average = 0.0;
             double maximum = 0.0;
-            int have_temp = read_temperature(&average, &maximum);
+            int have_temp = read_temperature(&temperature_sampler, &average, &maximum);
             PowerValues power = {0};
             int have_power_sample = have_power ? power_sampler_sample(&sampler, &power) : 0;
             uint64_t now = monotonic_nanoseconds();
@@ -709,6 +764,7 @@ int main(int argc, char **argv) {
         if (have_power) {
             power_sampler_destroy(&sampler);
         }
+        temperature_sampler_destroy(&temperature_sampler);
         return exit_status;
     }
 }
