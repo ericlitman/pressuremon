@@ -26,10 +26,17 @@ private struct FleetEnvelopeInput {
 }
 
 public struct NetdataClient: Sendable {
+    public static let defaultSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: configuration)
+    }()
+
     public let session: URLSession
     public let bridge: BloodCoreBridge
     public init(
-        session: URLSession = .shared,
+        session: URLSession = NetdataClient.defaultSession,
         bridge: BloodCoreBridge = .init()
     ) {
         self.session = session
@@ -272,7 +279,7 @@ private extension NetdataClient {
     }
 
     func get(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else {
@@ -323,6 +330,7 @@ private extension NetdataClient {
             URLQueryItem(name: "after", value: "\(after)"),
             URLQueryItem(name: "points", value: "\(points)"),
             URLQueryItem(name: "format", value: "json2"),
+            URLQueryItem(name: "options", value: "unaligned"),
         ]
         if let scopeInstances {
             query.append(URLQueryItem(name: "scope_instances", value: scopeInstances))

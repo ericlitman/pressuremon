@@ -5,6 +5,11 @@ import SwiftUI
 
 @MainActor
 final class AppModel: ObservableObject {
+    typealias FetchFleet = @Sendable (URL, [String: [Double]], [TailscalePeer]) async throws
+        -> FleetSnapshot
+    typealias FetchDrilldown = @Sendable (URL, HostTelemetry) async throws -> HostDrilldown
+    typealias FetchPeers = @Sendable () async -> [TailscalePeer]
+
     @Published var snapshot = FleetSnapshot()
     @Published var drilldowns: [String: HostDrilldown] = [:]
     @Published var drilldownErrors: [String: String] = [:]
@@ -17,35 +22,75 @@ final class AppModel: ObservableObject {
     @Published var onboarding: Bool
     @Published var setupState: OnboardingState
     let preferences: PreferencesStore
-    let client = NetdataClient()
-    let discovery = DiscoveryService()
-    private var timer: Timer?
-    private var refreshTask: Task<Void, Never>?
-    private var refreshGeneration = 0
-    private var drilldownTasks: [String: Task<Void, Never>] = [:]
-    private var drilldownTokens: [String: UUID] = [:]
+    let client: NetdataClient
+    let discovery: DiscoveryService
+    let fetchFleet: FetchFleet
+    let fetchDrilldown: FetchDrilldown
+    let tailscalePeers: FetchPeers
+    let runDiscovery: (@MainActor (Int) async -> Void)?
+    let pollInterval: Duration
+    var isPopoverOpen = false
+    var pollingTask: Task<Void, Never>?
+    var pollingGeneration = 0
+    var peerCache: PeerCache?
+    var peerCacheGeneration = 0
+    var stalledRefreshGeneration: Int?
+    var timer: Timer?
+    var refreshTask: Task<Void, Never>?
+    var refreshGeneration = 0
+    var drilldownTasks: [String: Task<Void, Never>] = [:]
+    var drilldownTokens: [String: UUID] = [:]
     var manualProbeTask: Task<Void, Never>?
     var userSelectedCandidate = false
     var tailscaleProbeHosts: Set<String> = []
     var discoveredCandidateIDs: Set<String> = []
     var manualCandidateIDs: Set<String> = []
 
-    init() {
-        let store = PreferencesStore()
-        preferences = store
-        hiddenHostIDs = store.hiddenHostIDs
-        onboarding = !store.onboardingComplete
+    init(
+        preferences: PreferencesStore = PreferencesStore(),
+        fetchFleet: FetchFleet? = nil,
+        fetchDrilldown: FetchDrilldown? = nil,
+        tailscalePeers: FetchPeers? = nil,
+        runDiscovery: (@MainActor (Int) async -> Void)? = nil,
+        pollInterval: Duration = .seconds(5)
+    ) {
+        let client = NetdataClient()
+        let discovery = DiscoveryService()
+        self.preferences = preferences
+        self.client = client
+        self.discovery = discovery
+        self.fetchFleet = fetchFleet ?? { parent, history, peers in
+            try await client.fetchFleet(
+                parent: parent, priorHistory: history, tailscalePeers: peers
+            )
+        }
+        self.fetchDrilldown = fetchDrilldown ?? { parent, host in
+            try await client.fetchDrilldown(parent: parent, host: host)
+        }
+        self.tailscalePeers = tailscalePeers ?? discovery.tailscalePeers
+        self.runDiscovery = runDiscovery
+        self.pollInterval = pollInterval
+        hiddenHostIDs = preferences.hiddenHostIDs
+        onboarding = !preferences.onboardingComplete
         setupState = OnboardingState(launchAtLogin: Self.isLaunchAtLoginEnabled())
-        setupState.selectedCandidateID = store.selectedParentURL?.absoluteString
+        setupState.selectedCandidateID = preferences.selectedParentURL?.absoluteString
     }
 
     func refresh() async {
-        await startRefresh().value
+        invalidatePeerCache()
+        let refresh = startRefresh()
+        startPolling(after: refresh)
+        await refresh.value
     }
 
     @discardableResult
     func startRefresh() -> Task<Void, Never> {
-        cancelRefresh()
+        if let refreshTask {
+            return refreshTask
+        }
+        guard onboarding || preferences.selectedParentURL != nil else {
+            return Task {}
+        }
         isRefreshing = true
         let generation = refreshGeneration
         let task = Task { await performRefresh(generation: generation) }
@@ -58,20 +103,22 @@ final class AppModel: ObservableObject {
         defer {
             if refreshGeneration == generation {
                 isRefreshing = false
+                refreshTask = nil
+                stalledRefreshGeneration = nil
             }
         }
         if onboarding {
-            await performDiscovery(generation: generation)
+            if let runDiscovery {
+                await runDiscovery(generation)
+            } else {
+                await performDiscovery(generation: generation)
+            }
             return
         }
         guard let parent = preferences.selectedParentURL else { return }
         do {
-            let peers = await discovery.tailscalePeers()
-            let updated = try await client.fetchFleet(
-                parent: parent,
-                priorHistory: snapshot.history,
-                tailscalePeers: peers
-            )
+            let peers = await currentPeers()
+            let updated = try await fetchFleet(parent, snapshot.history, peers)
             guard isCurrent(generation) else { return }
             snapshot = updated
             lastUpdated = updated.collectedAt
@@ -91,21 +138,14 @@ final class AppModel: ObservableObject {
         let sameServer = preferences.selectedParentURL == candidate.baseURL
             && !snapshot.hosts.isEmpty
         cancelRefresh()
+        invalidatePeerCache()
         clearManualProbe()
         preferences.selectedParentURL = candidate.baseURL
         preferences.onboardingComplete = true
         onboarding = false
         lastError = nil
         if sameServer {
-            if let expandedID {
-                let isVisible = snapshot.hosts.contains {
-                    $0.id == expandedID && !isHidden(id: $0.id, nodeName: $0.nodeName)
-                }
-                if !isVisible {
-                    self.expandedID = nil
-                    cancelDrilldown(expandedID)
-                }
-            }
+            collapseExpandedIfHidden()
         } else {
             cancelAllDrilldowns()
             snapshot = FleetSnapshot()
@@ -115,50 +155,38 @@ final class AppModel: ObservableObject {
             loadingIDs = []
             lastUpdated = nil
         }
-        startRefresh()
+        startPolling(after: startRefresh())
     }
 
     func setTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.onboarding else { return }
-                await self.refresh()
+                self?.handleBackgroundTimerTick()
             }
         }
     }
 
-    func toggleExpanded(_ id: String) {
-        if expandedID == id {
-            expandedID = nil
-            cancelDrilldown(id)
-            return
-        }
-        guard let host = snapshot.hosts.first(where: { $0.id == id }) else { return }
-        if let expandedID {
-            cancelDrilldown(expandedID)
-        }
-        expandedID = id
-        startDrilldown(for: host)
-    }
-
-    private func cancelRefresh() {
+    func cancelRefresh() {
         refreshGeneration += 1
         refreshTask?.cancel()
         refreshTask = nil
         isRefreshing = false
+        stalledRefreshGeneration = nil
     }
 
     func closeOnboarding() {
         clearManualProbe()
         cancelRefresh()
         onboarding = false
-        if snapshot.hosts.isEmpty {
-            startRefresh()
+        guard preferences.selectedParentURL != nil else { return }
+        if isPopoverOpen || snapshot.hosts.isEmpty {
+            startPolling(after: startRefresh())
         }
     }
 
     func openOnboarding() {
+        stopPolling()
         cancelRefresh()
         clearManualProbe()
         userSelectedCandidate = false
@@ -180,6 +208,8 @@ final class AppModel: ObservableObject {
     }
 
     func handlePopoverClosed() {
+        isPopoverOpen = false
+        stopPolling()
         guard onboarding else { return }
         if preferences.onboardingComplete {
             closeOnboarding()
@@ -190,7 +220,14 @@ final class AppModel: ObservableObject {
     }
 
     func handlePopoverOpened() {
-        if onboarding, setupState.phase != .manual, !isRefreshing, !setupState.discoveryFinished {
+        isPopoverOpen = true
+        guard onboarding else {
+            guard preferences.selectedParentURL != nil else { return }
+            invalidatePeerCache()
+            startPolling(after: startRefresh())
+            return
+        }
+        if setupState.phase != .manual, !isRefreshing, !setupState.discoveryFinished {
             startRefresh()
         }
     }
@@ -213,68 +250,5 @@ final class AppModel: ObservableObject {
             lastError = error.localizedDescription
             setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
         }
-    }
-}
-
-private extension AppModel {
-    func refreshExpandedDrawer(with snapshot: FleetSnapshot) {
-        guard let expandedID else { return }
-        if let host = snapshot.hosts.first(where: { $0.id == expandedID }) {
-            startDrilldown(for: host)
-        } else {
-            self.expandedID = nil
-            cancelDrilldown(expandedID)
-        }
-    }
-
-    func startDrilldown(for host: HostTelemetry) {
-        let id = host.id
-        guard let parent = preferences.selectedParentURL else { return }
-        drilldownTasks[id]?.cancel()
-        let token = UUID()
-        drilldownTokens[id] = token
-        drilldownErrors[id] = nil
-        loadingIDs.insert(id)
-        let task = Task { [weak self] in
-            do {
-                let result = try await self?.client.fetchDrilldown(parent: parent, host: host)
-                guard !Task.isCancelled, let self, let result else { return }
-                applyDrilldown(result, for: id, token: token)
-            } catch {
-                guard !Task.isCancelled, let self else { return }
-                applyDrilldownError(error.localizedDescription, for: id, token: token)
-            }
-        }
-        drilldownTasks[id] = task
-    }
-
-    func applyDrilldown(_ result: HostDrilldown, for id: String, token: UUID) {
-        guard drilldownTokens[id] == token, !Task.isCancelled else { return }
-        drilldowns[id] = result
-        drilldownErrors[id] = nil
-        loadingIDs.remove(id)
-        drilldownTasks[id] = nil
-    }
-
-    func applyDrilldownError(_ message: String, for id: String, token: UUID) {
-        guard drilldownTokens[id] == token, !Task.isCancelled else { return }
-        drilldownErrors[id] = message
-        loadingIDs.remove(id)
-        drilldownTasks[id] = nil
-    }
-
-    func cancelDrilldown(_ id: String) {
-        drilldownTasks[id]?.cancel()
-        drilldownTasks[id] = nil
-        drilldownTokens[id] = nil
-        loadingIDs.remove(id)
-    }
-
-    func cancelAllDrilldowns() {
-        for task in drilldownTasks.values {
-            task.cancel()
-        }
-        drilldownTasks = [:]
-        drilldownTokens = [:]
     }
 }
