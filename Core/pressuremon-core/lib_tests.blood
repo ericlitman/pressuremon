@@ -1,0 +1,48 @@
+namespace pressuremon_core
+
+test "formats runtime" {
+    assert format_runtime(3) == "3s"
+    assert format_runtime(540) == "9m"
+    assert format_runtime(118920) == "1d 9h"
+}
+
+test "normalizes tailscale names" {
+    assert normalize_hostname("Studio1.LAN.") == "studio1"
+    assert normalize_hostname("pro16.local") == "pro16"
+    assert normalize_hostname("x11") == "x11"
+}
+
+test "keeps twelve history samples" {
+    let h: Vec<f64> = []
+    for i in 0..13 { h = ring_append(move h, i.to_f64()) }
+    assert h.len() == 12
+    assert h[0] == 1.0
+    assert h[11] == 12.0
+}
+
+test "stale state and age" {
+    assert is_stale("offline", 1000, 1000)
+    assert is_stale("reachable", 399, 1000)
+    assert !is_stale("reachable", 400, 1000)
+}
+
+test "split labels" {
+ let p = std.text.rsplit_once("user,abc", ",")?
+ assert p.before == "user"
+ assert p.after == "abc"
+}
+
+test "chart values" {
+ let chart = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"user,mg\",\"SoC avg,mg\"],\"data\":[[1,[93.4,0,0],[61.8,0,0]]]}", 128)?
+ assert (chart_value(chart.clone(), "user", "mg") ?? 0.0f64) == 93.4
+ assert (chart_value(chart.clone(), "SoC avg", "mg") ?? 0.0f64) == 61.8
+}
+
+test "maps apple hardware families" {
+ let studio = form_factor("Mac14,14 / Apple M2 Max", "studio")
+ assert studio.0 == "macStudio"
+ let mini = form_factor("Mac17,16 / Apple M5 Pro", "mini")
+ assert mini.0 == "macMini"
+ let pro = form_factor("Mac15,8 / Apple M3 Max", "pro")
+ assert pro.0 == "macBookPro"
+}
