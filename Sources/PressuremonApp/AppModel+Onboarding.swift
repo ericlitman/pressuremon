@@ -13,11 +13,13 @@ extension AppModel {
         setupState.localProbe = .probing
         setupState.tailscaleProbe = .probing
         setupState.discoveryFinished = false
+        discoveredCandidateIDs = []
         async let saved: Void = probeSaved(generation: generation)
         async let local: Void = probeLocal(generation: generation)
         async let tailscale: Void = probeTailscale(generation: generation)
         _ = await (saved, local, tailscale)
         guard isCurrent(generation) else { return }
+        pruneCandidates()
         setupState.discoveryFinished = true
     }
 
@@ -63,28 +65,46 @@ extension AppModel {
 
     private func mergeDiscovered(_ incoming: [DiscoveryCandidate]) {
         guard !incoming.isEmpty else { return }
+        discoveredCandidateIDs.formUnion(incoming.map(\.id))
         let existing = setupState.candidates.filter { candidate in
             !incoming.contains { $0.id == candidate.id }
         }
+        rankCandidates(incoming + existing)
+    }
+
+    private func pruneCandidates() {
+        let retainedIDs = discoveredCandidateIDs.union(manualCandidateIDs)
+        guard !retainedIDs.isEmpty || !preferences.onboardingComplete else { return }
+        rankCandidates(setupState.candidates.filter { retainedIDs.contains($0.id) })
+    }
+
+    private func rankCandidates(_ candidates: [DiscoveryCandidate]) {
         do {
-            setupState.candidates = try discovery.rank(incoming + existing)
+            setupState.candidates = try discovery.rank(candidates)
         } catch {
             lastError = error.localizedDescription
             return
+        }
+        if selectedCandidate == nil {
+            userSelectedCandidate = false
         }
         if !userSelectedCandidate {
             let saved = setupState.candidates.first { $0.baseURL == preferences.selectedParentURL }
             setupState.selectedCandidateID = (saved ?? setupState.candidates.first)?.id
         }
-        if setupState.phase == .discovering {
-            setupState.phase = .ready
+        if setupState.phase != .manual {
+            setupState.phase = setupState.candidates.isEmpty ? .discovering : .ready
         }
     }
 
-    func clearManualProbe() {
+    func cancelManualProbeTask() {
         manualProbeTask?.cancel()
         manualProbeTask = nil
         setupState.isProbingManual = false
+    }
+
+    func clearManualProbe() {
+        cancelManualProbeTask()
         setupState.manualError = nil
         setupState.manualProbedCandidate = nil
     }
@@ -119,6 +139,7 @@ extension AppModel {
         guard let candidate = setupState.manualProbedCandidate else { return }
         setupState.candidates.removeAll { $0.id == candidate.id }
         setupState.candidates.append(candidate)
+        manualCandidateIDs.insert(candidate.id)
         selectCandidate(candidate.id)
         setupState.manualURL = ""
         backFromManual()
@@ -127,6 +148,9 @@ extension AppModel {
     func backFromManual() {
         clearManualProbe()
         setupState.phase = setupState.candidates.isEmpty ? .discovering : .ready
+        if setupState.phase == .discovering, !setupState.discoveryFinished, !isRefreshing {
+            startRefresh()
+        }
     }
 
     func isHidden(id: String, nodeName: String) -> Bool {
@@ -146,6 +170,7 @@ extension AppModel {
     }
 
     private func setHosts(_ hosts: [DiscoveredHost], included: Bool) {
+        userSelectedCandidate = true
         for host in hosts {
             hiddenHostIDs.remove(host.nodeName)
             if included {

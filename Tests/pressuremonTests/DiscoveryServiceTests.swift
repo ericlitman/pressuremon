@@ -1,4 +1,5 @@
 import Foundation
+import os
 @testable import PressuremonKit
 import Testing
 
@@ -17,17 +18,20 @@ struct DiscoveryServiceTests {
         let (fastYieldedStream, fastYielded) = AsyncStream.makeStream(of: DiscoveryCandidate.self)
         let (slowStartedStream, slowStarted) = AsyncStream.makeStream(of: Void.self)
         let (slowStoppedStream, slowStopped) = AsyncStream.makeStream(of: Void.self)
-        StreamingMockURLProtocol.onSlowStart = { slowStarted.yield() }
-        StreamingMockURLProtocol.onSlowStop = { slowStopped.yield() }
-        defer {
-            StreamingMockURLProtocol.onSlowStart = nil
-            StreamingMockURLProtocol.onSlowStop = nil
+        StreamingMockURLProtocol.slowProbe.withLock {
+            $0 = SlowProbeState(
+                onSlowStart: { slowStarted.yield() },
+                onSlowStop: { slowStopped.yield() }
+            )
         }
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StreamingMockURLProtocol.self]
         let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
+        defer {
+            session.invalidateAndCancel()
+            StreamingMockURLProtocol.slowProbe.withLock { $0 = SlowProbeState() }
+        }
         let service = DiscoveryService(client: NetdataClient(session: session))
 
         let probeTask = Task {
@@ -44,6 +48,7 @@ struct DiscoveryServiceTests {
         var startedIterator = slowStartedStream.makeAsyncIterator()
         _ = await startedIterator.next()
 
+        #expect(!StreamingMockURLProtocol.isSlowStopped)
         probeTask.cancel()
         var stoppedIterator = slowStoppedStream.makeAsyncIterator()
         _ = await stoppedIterator.next()
@@ -51,9 +56,18 @@ struct DiscoveryServiceTests {
     }
 }
 
+private struct SlowProbeState {
+    var onSlowStart: (@Sendable () -> Void)?
+    var onSlowStop: (@Sendable () -> Void)?
+    var slowStopped = false
+}
+
 private final class StreamingMockURLProtocol: URLProtocol {
-    nonisolated(unsafe) static var onSlowStart: (@Sendable () -> Void)?
-    nonisolated(unsafe) static var onSlowStop: (@Sendable () -> Void)?
+    static let slowProbe = OSAllocatedUnfairLock(initialState: SlowProbeState())
+
+    static var isSlowStopped: Bool {
+        slowProbe.withLock { $0.slowStopped }
+    }
 
     override static func canInit(with _: URLRequest) -> Bool {
         true
@@ -69,7 +83,8 @@ private final class StreamingMockURLProtocol: URLProtocol {
             return
         }
         if url.host == "slow" {
-            Self.onSlowStart?()
+            let onSlowStart = Self.slowProbe.withLock { $0.onSlowStart }
+            onSlowStart?()
             return
         }
         let body = Data(
@@ -88,7 +103,11 @@ private final class StreamingMockURLProtocol: URLProtocol {
 
     override func stopLoading() {
         if request.url?.host == "slow" {
-            Self.onSlowStop?()
+            let onSlowStop = Self.slowProbe.withLock { state in
+                state.slowStopped = true
+                return state.onSlowStop
+            }
+            onSlowStop?()
         }
     }
 }

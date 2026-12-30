@@ -27,6 +27,8 @@ final class AppModel: ObservableObject {
     var manualProbeTask: Task<Void, Never>?
     var userSelectedCandidate = false
     var tailscaleProbeHosts: Set<String> = []
+    var discoveredCandidateIDs: Set<String> = []
+    var manualCandidateIDs: Set<String> = []
 
     init() {
         let store = PreferencesStore()
@@ -38,28 +40,26 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() async {
-        refreshGeneration += 1
+        await startRefresh().value
+    }
+
+    @discardableResult
+    func startRefresh() -> Task<Void, Never> {
+        cancelRefresh()
+        isRefreshing = true
         let generation = refreshGeneration
-        refreshTask?.cancel()
-        let task = Task { [weak self] () in
-            guard let self else { return }
-            await performRefresh(generation: generation)
-        }
+        let task = Task { await performRefresh(generation: generation) }
         refreshTask = task
-        await task.value
-        if refreshGeneration == generation {
-            refreshTask = nil
-        }
+        return task
     }
 
     private func performRefresh(generation: Int) async {
-        isRefreshing = true
+        guard isCurrent(generation) else { return }
         defer {
             if refreshGeneration == generation {
                 isRefreshing = false
             }
         }
-        guard !Task.isCancelled else { return }
         if onboarding {
             await performDiscovery(generation: generation)
             return
@@ -115,7 +115,7 @@ final class AppModel: ObservableObject {
             loadingIDs = []
             lastUpdated = nil
         }
-        Task { await refresh() }
+        startRefresh()
     }
 
     func setTimer() {
@@ -153,12 +153,16 @@ final class AppModel: ObservableObject {
         clearManualProbe()
         cancelRefresh()
         onboarding = false
+        if snapshot.hosts.isEmpty {
+            startRefresh()
+        }
     }
 
     func openOnboarding() {
         cancelRefresh()
         clearManualProbe()
         userSelectedCandidate = false
+        manualCandidateIDs = []
         lastError = nil
         setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
         if let saved = preferences.selectedParentURL, !snapshot.hosts.isEmpty {
@@ -172,22 +176,22 @@ final class AppModel: ObservableObject {
             setupState.phase = .discovering
         }
         onboarding = true
-        Task { await refresh() }
+        startRefresh()
     }
 
     func handlePopoverClosed() {
-        if onboarding {
-            cancelRefresh()
-            clearManualProbe()
-        }
+        guard onboarding else { return }
         if preferences.onboardingComplete {
-            onboarding = false
+            closeOnboarding()
+        } else {
+            cancelRefresh()
+            cancelManualProbeTask()
         }
     }
 
     func handlePopoverOpened() {
         if onboarding, setupState.phase != .manual, !isRefreshing, !setupState.discoveryFinished {
-            Task { await refresh() }
+            startRefresh()
         }
     }
 
