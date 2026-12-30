@@ -77,6 +77,27 @@ public extension DiscoveryCandidate {
                   hosts: summary.hosts, discoveredHosts: summary.discoveredHosts,
                   serverHost: summary.serverHost)
     }
+
+    init(baseURL: URL, snapshot: FleetSnapshot) {
+        let discoveredHosts = snapshot.hosts.map { host in
+            DiscoveredHost(
+                id: host.id,
+                nodeName: host.nodeName,
+                status: host.status,
+                operatingSystem: host.operatingSystem,
+                hardware: host.hardware
+            )
+        }.sorted { ($0.status.sortOrder, $0.nodeName) < ($1.status.sortOrder, $1.nodeName) }
+        self.init(
+            baseURL: baseURL,
+            isParent: false,
+            reachableHostCount: discoveredHosts.filter { $0.status == .reachable }.count,
+            isLocal: baseURL.isLoopback,
+            hosts: discoveredHosts.map(\.nodeName),
+            discoveredHosts: discoveredHosts,
+            serverHost: nil
+        )
+    }
 }
 
 extension URL {
