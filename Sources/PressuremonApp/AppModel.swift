@@ -22,8 +22,8 @@ final class AppModel: ObservableObject {
     @Published var onboarding: Bool
     @Published var setupState: OnboardingState
     let preferences: PreferencesStore
-    let client = NetdataClient()
-    let discovery = DiscoveryService()
+    let client: NetdataClient
+    let discovery: DiscoveryService
     private let fetchFleet: FetchFleet
     private let fetchDrilldown: FetchDrilldown
     private let tailscalePeers: FetchPeers
@@ -45,21 +45,25 @@ final class AppModel: ObservableObject {
 
     init(
         preferences: PreferencesStore = PreferencesStore(),
-        fetchFleet: @escaping FetchFleet = { parent, history, peers in
-            try await NetdataClient().fetchFleet(
-                parent: parent, priorHistory: history, tailscalePeers: peers
-            )
-        },
-        fetchDrilldown: @escaping FetchDrilldown = { parent, host in
-            try await NetdataClient().fetchDrilldown(parent: parent, host: host)
-        },
-        tailscalePeers: @escaping FetchPeers = DiscoveryService().tailscalePeers,
+        fetchFleet: FetchFleet? = nil,
+        fetchDrilldown: FetchDrilldown? = nil,
+        tailscalePeers: FetchPeers? = nil,
         pollInterval: Duration = .seconds(5)
     ) {
+        let client = NetdataClient()
+        let discovery = DiscoveryService()
         self.preferences = preferences
-        self.fetchFleet = fetchFleet
-        self.fetchDrilldown = fetchDrilldown
-        self.tailscalePeers = tailscalePeers
+        self.client = client
+        self.discovery = discovery
+        self.fetchFleet = fetchFleet ?? { parent, history, peers in
+            try await client.fetchFleet(
+                parent: parent, priorHistory: history, tailscalePeers: peers
+            )
+        }
+        self.fetchDrilldown = fetchDrilldown ?? { parent, host in
+            try await client.fetchDrilldown(parent: parent, host: host)
+        }
+        self.tailscalePeers = tailscalePeers ?? discovery.tailscalePeers
         self.pollInterval = pollInterval
         hiddenHostIDs = preferences.hiddenHostIDs
         onboarding = !preferences.onboardingComplete
