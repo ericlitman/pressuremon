@@ -261,7 +261,9 @@ typedef struct {
     double cpu_clusters;
     double gpu_components;
     int has_cpu;
+    int has_cpu_clusters;
     int has_gpu;
+    int has_gpu_components;
     int has_ane;
     int has_dram;
     int has_soc;
@@ -342,7 +344,7 @@ static int apple_smc_read_float(const AppleSMC *smc, const char *name, double *v
                    ((uint32_t)output.bytes[3] << 24);
     float decoded;
     memcpy(&decoded, &raw, sizeof(decoded));
-    if (!isfinite(decoded) || decoded <= 0.0f) {
+    if (!isfinite(decoded) || decoded < 0.0f) {
         return 0;
     }
     *value = decoded;
@@ -389,18 +391,18 @@ static void read_power_delta(CFDictionaryRef delta, double seconds, PowerValues 
 
         if (strstr(name, "CPU Energy") != NULL) {
             values->cpu += watts;
-            if (watts > 0.0) {
-                values->has_cpu = 1;
-            }
+            values->has_cpu = 1;
         } else if (strcmp(name, "EACC_CPU") == 0 ||
                    strcmp(name, "PACC0_CPU") == 0 ||
                    strcmp(name, "PACC1_CPU") == 0) {
             values->cpu_clusters += watts;
+            values->has_cpu_clusters = 1;
         } else if (strstr(name, "GPU Energy") != NULL) {
             values->gpu += watts;
             values->has_gpu = 1;
         } else if (strncmp(name, "GPU", 3) == 0) {
             values->gpu_components += watts;
+            values->has_gpu_components = 1;
         } else if (strncmp(name, "ANE", 3) == 0) {
             values->ane += watts;
             values->has_ane = 1;
@@ -410,13 +412,13 @@ static void read_power_delta(CFDictionaryRef delta, double seconds, PowerValues 
         }
     }
 
-    if (!values->has_cpu || values->cpu <= 0.0) {
+    if (!values->has_cpu && values->has_cpu_clusters) {
         values->cpu = values->cpu_clusters;
-        values->has_cpu = values->cpu > 0.0;
+        values->has_cpu = 1;
     }
-    if (!values->has_gpu) {
+    if (!values->has_gpu && values->has_gpu_components) {
         values->gpu = values->gpu_components;
-        values->has_gpu = values->gpu > 0.0;
+        values->has_gpu = 1;
     }
 }
 
@@ -470,18 +472,15 @@ static void apply_apple_smc_power(const AppleSMC *smc, PowerValues *values) {
         values->system = system;
         values->has_system = 1;
     }
-    if (has_cpu && (!values->has_cpu || values->cpu <= 0.0)) {
+    if (has_cpu) {
         values->cpu = cpu;
         values->has_cpu = 1;
     }
 }
 
 static void compute_soc(PowerValues *values) {
-    if (values->has_cpu || values->has_gpu || values->has_ane || values->has_dram) {
-        values->soc = (values->has_cpu ? values->cpu : 0.0) +
-                      (values->has_gpu ? values->gpu : 0.0) +
-                      (values->has_ane ? values->ane : 0.0) +
-                      (values->has_dram ? values->dram : 0.0);
+    if (values->has_cpu && values->has_gpu && values->has_ane && values->has_dram) {
+        values->soc = values->cpu + values->gpu + values->ane + values->dram;
         values->has_soc = 1;
     }
 }
@@ -493,7 +492,6 @@ static int power_sampler_sample(PowerSampler *sampler, PowerValues *values) {
             return 0;
         }
         apply_apple_smc_power(&sampler->smc, values);
-        compute_soc(values);
         return values->has_cpu || values->has_system;
     }
 
