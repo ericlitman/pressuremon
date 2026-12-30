@@ -1,33 +1,38 @@
 // swift-tools-version: 6.4
-// The swift-tools-version declares the minimum version of Swift required to build this package.
-
 import PackageDescription
 
 let package = Package(
     name: "pressuremon",
+    platforms: [.macOS(.v15)],
     products: [
-        // Products define the executables and libraries a package produces, making them visible to
-        // other packages.
-        .library(
-            name: "pressuremon",
-            targets: ["pressuremon"]
-        ),
+        .library(name: "PressuremonKit", targets: ["PressuremonKit"]),
+        .executable(name: "Pressuremon", targets: ["PressuremonApp"]),
     ],
     targets: [
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
         .target(
-            name: "pressuremon",
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
-            ]
+            name: "CPressuremonCore",
+            path: "Sources/CPressuremonCore",
+            publicHeadersPath: "include",
+            linkerSettings: [.unsafeFlags(["-L.build/blood", "-lpressuremon_core"])]
+        ),
+        .target(
+            name: "PressuremonKit",
+            dependencies: ["CPressuremonCore"],
+            path: "Sources/PressuremonKit",
+            swiftSettings: [.enableUpcomingFeature("ApproachableConcurrency")]
+        ),
+        .executableTarget(
+            name: "PressuremonApp",
+            dependencies: ["PressuremonKit"],
+            path: "Sources/PressuremonApp",
+            swiftSettings: [.enableUpcomingFeature("ApproachableConcurrency")]
         ),
         .testTarget(
-            name: "pressuremonTests",
-            dependencies: ["pressuremon"],
-            swiftSettings: [
-                .enableUpcomingFeature("ApproachableConcurrency"),
-            ]
+            name: "PressuremonTests",
+            dependencies: ["PressuremonKit"],
+            path: "Tests/pressuremonTests",
+            exclude: ["Fixtures"],
+            swiftSettings: [.enableUpcomingFeature("ApproachableConcurrency")]
         ),
     ]
 )

@@ -1,0 +1,4 @@
+module CPressuremonCore {
+    header "pressuremon_core.h"
+    export *
+}
