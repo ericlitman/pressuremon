@@ -38,6 +38,13 @@ test "chart values" {
  assert (chart_value(chart, "SoC avg", "mg") ?? 0.0f64) == 61.8
 }
 
+test "selects cpu thermal sensors" {
+ let chart = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"sensors.temperature_k10temp-pci-00c3_temp1_Tctl_input,mg\",\"sensors.temperature_nvme-pci-c300_temp3_Sensor_2_input,mg\"],\"data\":[[1,[42,0,0],[64,0,0]]]}", 256)?
+ assert linux_cpu_temperature(chart, "mg") == .Some(42.0)
+ let peripheral = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"sensors.temperature_nvme-pci-c300_temp3_Sensor_2_input,mg\"],\"data\":[[1,[64,0,0]]]}", 256)?
+ assert linux_cpu_temperature(peripheral, "mg") is .None
+}
+
 test "maps operating systems to form factors" {
  let mac = form_factor("macOS")
  let linux = form_factor("linux")
@@ -79,6 +86,25 @@ test "mac fallback and full disk preserve observed values" {
  let host = process_node(node, object_field(input, "cpu_json"), object_field(input, "load_json"), object_field(input, "ram_json"), object_field(input, "swap_json"), object_field(input, "disk_json"), object_field(input, "mac_temp_json"), object_field(input, "mac_power_json"), object_field(input, "mac_thermal_json"), object_field(input, "linux_temp_json"), object_field(input, "linux_power_json"), std.json.decode_value_bytes(b"{}", 64)?, std.json.decode_value_bytes(b"[]", 64)?, std.json.decode_value_bytes(b"{}", 64)?)
  assert host.disk_free == .Some(0.0)
  assert (host.memory_percent ?? 101.0) <= 100.0
+}
+
+test "missing disk measurements stay unavailable" {
+ let node = std.json.decode_value_bytes(b"{\"mg\":\"mg\",\"nm\":\"linux\",\"state\":\"reachable\",\"os\":{\"id\":\"linux\",\"nm\":\"linux\"},\"labels\":{}}", 256)?
+ let missing_avail = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"used,mg\"],\"data\":[[1,[100,0,0]]]}", 256)?
+ let missing_used = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"avail,mg\"],\"data\":[[1,[0,0,0]]]}", 256)?
+ let zero_avail = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"used,mg\",\"avail,mg\"],\"data\":[[1,[100,0,0],[0,0,0]]]}", 256)?
+ let empty = std.json.decode_value_bytes(b"{}", 64)?
+ let peers = std.json.decode_value_bytes(b"[]", 64)?
+ let alerts = std.json.decode_value_bytes(b"{}", 64)?
+ let missing_avail_host = process_node(node, empty, empty, empty, empty, missing_avail, empty, empty, empty, empty, empty, empty, peers, alerts)
+ assert missing_avail_host.disk_percent is .None
+ assert missing_avail_host.disk_total is .None
+ let missing_used_host = process_node(node, empty, empty, empty, empty, missing_used, empty, empty, empty, empty, empty, empty, peers, alerts)
+ assert missing_used_host.disk_percent is .None
+ assert missing_used_host.disk_total is .None
+ let zero_avail_host = process_node(node, empty, empty, empty, empty, zero_avail, empty, empty, empty, empty, empty, empty, peers, alerts)
+ assert zero_avail_host.disk_percent == .Some(100.0)
+ assert zero_avail_host.disk_free == .Some(0.0)
 }
 
 test "power dimension precedence" {

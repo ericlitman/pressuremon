@@ -61,28 +61,36 @@ struct HostDrawerView: View {
                 alignment: .trailing
             ); Text("Memory").frame(width: 64, alignment: .trailing) }
                 .font(.caption2).foregroundStyle(.secondary)
-            ForEach(sortedProcesses.prefix(5)) { process in
-                HStack(spacing: 7) {
-                    Text(process.name).lineLimit(1)
-                    Spacer()
-                    Text(process.runtime ?? "—").frame(width: 52, alignment: .trailing)
-                    Text(process.cpuPercent.map { "\($0, specifier: "%.1f")%" } ?? "—").frame(
-                        width: 46,
-                        alignment: .trailing
-                    )
-                    Text(process.memoryGB.map { "\($0, specifier: "%.1f") GB" } ?? "—").frame(
-                        width: 64,
-                        alignment: .trailing
-                    )
-                }
-                .font(.caption.monospacedDigit())
-                .overlay(alignment: .leading) {
-                    Capsule().fill(Color.accentColor.opacity(0.12)).frame(
-                        width: CGFloat(min(1, max(0, (process.cpuPercent ?? 0) / 100))) * 210,
-                        height: 18
-                    )
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(sortedProcesses) { process in
+                        HStack(spacing: 7) {
+                            Text(process.name).lineLimit(1)
+                            Spacer()
+                            Text(process.runtime ?? "—").frame(width: 52, alignment: .trailing)
+                            Text(process.cpuPercent.map { "\($0, specifier: "%.1f")%" } ?? "—")
+                                .frame(
+                                    width: 46,
+                                    alignment: .trailing
+                                )
+                            Text(process.memoryGB.map { "\($0, specifier: "%.1f") GB" } ?? "—")
+                                .frame(
+                                    width: 64,
+                                    alignment: .trailing
+                                )
+                        }
+                        .font(.caption.monospacedDigit())
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(Color.accentColor.opacity(0.12)).frame(
+                                width: CGFloat(min(1, max(0, (process.cpuPercent ?? 0) / 100))) *
+                                    210,
+                                height: 18
+                            )
+                        }
+                    }
                 }
             }
+            .frame(maxHeight: 150)
             HStack(spacing: 8) {
                 action("Open Netdata", url: host.links.netdata)
                 action("SSH", url: host.links.ssh)
@@ -109,11 +117,11 @@ struct HostDrawerView: View {
     }
 
     private var displayedSparkline: Sparkline {
-        drilldown?.sparkline ?? host.sparkline
+        drilldown?.sparkline ?? Sparkline()
     }
 
     private var displayedProcesses: [PressuremonKit.ProcessInfo] {
-        drilldown?.processes ?? host.processes
+        drilldown?.processes ?? []
     }
 
     private func sensor(_ text: String) -> some View {

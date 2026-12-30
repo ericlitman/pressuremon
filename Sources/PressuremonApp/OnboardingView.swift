@@ -7,8 +7,12 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Text("Pressuremon")
-                    .font(.title2.weight(.semibold)); Spacer(); Button { model.onboarding = false
+                    .font(.title2.weight(.semibold)); Spacer(); Button { model.closeOnboarding()
                     } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+            }
+            if let error = model.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.red)
             }
             switch model.setupState.phase {
             case .discovering:
@@ -85,8 +89,13 @@ struct OnboardingView: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             HStack {
-                Button("Back") { model.cancelManualConnection(); model.setupState.phase = .ready }
-                    .buttonStyle(.link); Spacer(); Button("Connect") { model.connectManual() }
+                if !model.setupState.candidates.isEmpty {
+                    Button("Back") {
+                        model.cancelManualConnection(); model.setupState.phase = .ready
+                    }
+                    .buttonStyle(.link)
+                }
+                Spacer(); Button("Connect") { model.connectManual() }
                     .buttonStyle(.borderedProminent)
             }
         }

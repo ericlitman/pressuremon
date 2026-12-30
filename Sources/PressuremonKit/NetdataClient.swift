@@ -66,28 +66,7 @@ public struct NetdataClient: Sendable {
             "macos.apple_silicon_thermal_pressure", "system.hw.sensor.temperature.input",
             "system.hw.sensor.power.input",
         ]
-        let payloads = await withTaskGroup(
-            of: (String, Data?).self,
-            returning: [String: Data].self
-        ) { group in
-            for context in contexts {
-                group.addTask {
-                    let after = context.hasPrefix("macos.") || context
-                        .hasPrefix("system.hw.") ? -60 : -30
-                    return await (
-                        context,
-                        try? get(dataURL(parent: parent, context: context, after: after,
-                                         scopeInstances: context == "disk.space" ?
-                                             "disk_space./" : nil))
-                    )
-                }
-            }
-            var output: [String: Data] = [:]
-            for await (context, data) in group where data != nil {
-                output[context] = data
-            }
-            return output
-        }
+        let payloads = try await fetchFleetPayloads(parent: parent, contexts: contexts)
         let envelope = try makeFleetEnvelope(FleetEnvelopeInput(
             parent: parent, nodes: nodesData, payloads: payloads,
             priorHistory: priorHistory, peers: tailscalePeers,
@@ -102,27 +81,14 @@ public struct NetdataClient: Sendable {
     public func fetchDrilldown(parent: URL, host: HostTelemetry) async throws -> HostDrilldown {
         async let sparklineData = get(dataURL(parent: parent, context: "system.cpu", node: host.id,
                                               groupBy: "dimension", after: -1800, points: 30))
-        async let cpuData = get(dataURL(
-            parent: parent,
-            context: "app.cpu_utilization",
-            node: host.id,
-            groupBy: "instance",
-            after: -30,
-            points: 1
-        ))
-        async let memoryData = get(dataURL(parent: parent, context: "app.mem_usage", node: host.id,
-                                           groupBy: "instance", after: -30, points: 1))
-        async let uptimeData = get(dataURL(parent: parent, context: "app.uptime", node: host.id,
-                                           groupBy: "instance", after: -30, points: 1))
-        let (sparkline, cpu, memory, uptime) = try await (
-            sparklineData, cpuData, memoryData, uptimeData
-        )
+        let sparkline = try await sparklineData
+        let optionalData = try await fetchOptionalDrilldownData(parent: parent, host: host)
         let envelope = try JSONSerialization.data(withJSONObject: [
             "mg": host.id,
             "sparkline_json": jsonObject(sparkline),
-            "app_cpu_json": jsonObject(cpu),
-            "app_mem_json": jsonObject(memory),
-            "app_uptime_json": jsonObject(uptime),
+            "app_cpu_json": jsonObject(optionalData[0]),
+            "app_mem_json": jsonObject(optionalData[1]),
+            "app_uptime_json": jsonObject(optionalData[2]),
         ])
         let normalized = try bridge.parseDrilldown(envelope)
         let drilldown = try JSONDecoder().decode(DrilldownOutput.self, from: normalized)
@@ -135,7 +101,7 @@ public struct NetdataClient: Sendable {
         let nodes = try parseNodes(data)
         return NodeSummary(isParent: nodes.contains { $0.labels["_is_parent"] == "true" },
                            reachableHostCount: nodes.filter { $0.state == "reachable" }.count,
-                           hosts: nodes.filter { $0.state == "reachable" }.map(\.nodeName))
+                           hosts: nodes.map(\.nodeName))
     }
 
     public func checkReachability(_ url: URL) async -> Bool {
@@ -208,47 +174,6 @@ public struct NetdataClient: Sendable {
         return try JSONSerialization.data(withJSONObject: object)
     }
 
-    private func get(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
-        let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse, 200 ..< 300 ~= response.statusCode else {
-            throw URLError(.badServerResponse)
-        }
-        return data
-    }
-
-    private func dataURL(
-        parent: URL,
-        context: String,
-        node: String? = nil,
-        groupBy: String = "node,dimension",
-        after: Int,
-        points: Int = 1,
-        scopeInstances: String? = nil
-    ) -> URL {
-        var components = URLComponents(
-            url: parent.appending(path: "api/v2/data"),
-            resolvingAgainstBaseURL: false
-        )!
-        var query = [
-            URLQueryItem(name: "scope_nodes", value: node ?? "*"),
-            URLQueryItem(name: "scope_contexts", value: context),
-            URLQueryItem(name: "group_by", value: groupBy),
-            URLQueryItem(name: "after", value: "\(after)"),
-            URLQueryItem(name: "points", value: "\(points)"),
-            URLQueryItem(name: "format", value: "json2"),
-        ]
-        if let scopeInstances {
-            query.append(URLQueryItem(
-                name: "scope_instances",
-                value: scopeInstances
-            ))
-        }
-        components.queryItems = query
-        return components.url!
-    }
-
     public struct NodeSummary: Sendable {
         public var isParent: Bool
         public var reachableHostCount: Int
@@ -274,4 +199,136 @@ public struct NetdataClient: Sendable {
         }
         return object
     }
+}
+
+private extension NetdataClient {
+    func fetchFleetPayloads(parent: URL, contexts: [String]) async throws -> [String: Data] {
+        try await withThrowingTaskGroup(of: (String, Data?).self,
+                                        returning: [String: Data].self)
+        { group in
+            for context in contexts {
+                group.addTask {
+                    let after = context.hasPrefix("macos.") || context.hasPrefix("system.hw.")
+                        ? -60 : -30
+                    let requestURL = dataURL(
+                        parent: parent,
+                        context: context,
+                        groupBy: context == "system.hw.sensor.temperature.input"
+                            ? "node,instance" : "node,dimension",
+                        after: after,
+                        scopeInstances: context == "disk.space" ? "disk_space./" : nil
+                    )
+                    let data = if context.hasPrefix("macos.") || context.hasPrefix("system.hw.") {
+                        try await getOptional(requestURL)
+                    } else {
+                        try await get(requestURL)
+                    }
+                    return (context, data)
+                }
+            }
+            var output: [String: Data] = [:]
+            for try await (context, data) in group {
+                if let data {
+                    output[context] = data
+                }
+            }
+            return output
+        }
+    }
+
+    func fetchOptionalDrilldownData(parent: URL, host: HostTelemetry) async throws -> [Data] {
+        async let cpuResult = requestResult(dataURL(
+            parent: parent, context: "app.cpu_utilization", node: host.id,
+            groupBy: "instance", after: -30, points: 1
+        ))
+        async let memoryResult = requestResult(dataURL(
+            parent: parent, context: "app.mem_usage", node: host.id,
+            groupBy: "instance", after: -30, points: 1
+        ))
+        async let uptimeResult = requestResult(dataURL(
+            parent: parent, context: "app.uptime", node: host.id,
+            groupBy: "instance", after: -30, points: 1
+        ))
+        let (cpu, memory, uptime) = await (cpuResult, memoryResult, uptimeResult)
+        let results = [cpu, memory, uptime]
+        if results.allSatisfy({
+            if case .failure = $0 {
+                true
+            } else {
+                false
+            }
+        }), let error = results.compactMap({ result -> Error? in
+            guard case let .failure(error) = result, !isNotFound(error) else { return nil }
+            return error
+        }).first {
+            throw error
+        }
+        let empty = Data("{}".utf8)
+        return [(try? cpu.get()) ?? empty, (try? memory.get()) ?? empty,
+                (try? uptime.get()) ?? empty]
+    }
+
+    func get(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard 200 ..< 300 ~= response.statusCode else {
+            throw NetdataHTTPError(statusCode: response.statusCode)
+        }
+        return data
+    }
+
+    func getOptional(_ url: URL) async throws -> Data? {
+        do {
+            return try await get(url)
+        } catch let error as NetdataHTTPError where error.statusCode == 404 {
+            return nil
+        }
+    }
+
+    func requestResult(_ url: URL) async -> Result<Data, Error> {
+        do {
+            return try await .success(get(url))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func isNotFound(_ error: Error) -> Bool {
+        (error as? NetdataHTTPError)?.statusCode == 404
+    }
+
+    func dataURL(
+        parent: URL,
+        context: String,
+        node: String? = nil,
+        groupBy: String = "node,dimension",
+        after: Int,
+        points: Int = 1,
+        scopeInstances: String? = nil
+    ) -> URL {
+        var components = URLComponents(
+            url: parent.appending(path: "api/v2/data"), resolvingAgainstBaseURL: false
+        )!
+        var query = [
+            URLQueryItem(name: "scope_nodes", value: node ?? "*"),
+            URLQueryItem(name: "scope_contexts", value: context),
+            URLQueryItem(name: "group_by", value: groupBy),
+            URLQueryItem(name: "after", value: "\(after)"),
+            URLQueryItem(name: "points", value: "\(points)"),
+            URLQueryItem(name: "format", value: "json2"),
+        ]
+        if let scopeInstances {
+            query.append(URLQueryItem(name: "scope_instances", value: scopeInstances))
+        }
+        components.queryItems = query
+        return components.url!
+    }
+}
+
+private struct NetdataHTTPError: Error {
+    let statusCode: Int
 }

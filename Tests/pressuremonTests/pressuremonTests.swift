@@ -2,6 +2,7 @@ import Foundation
 @testable import PressuremonKit
 import Testing
 
+@Suite(.serialized)
 struct PressuremonTests {
     private func fixture() throws -> Data {
         let url = URL(fileURLWithPath: #filePath)
@@ -186,4 +187,181 @@ struct PressuremonTests {
         #expect(studio.tailscaleDNS == nil)
         #expect(studio.tailscaleIP == "100.64.0.2")
     }
+}
+
+extension PressuremonTests {
+    @Test func linuxTemperatureIgnoresPeripheralSensors() throws {
+        var envelope = try JSONSerialization.jsonObject(with: fixture()) as? [String: Any]
+        envelope?["linux_temp_json"] = [
+            "labels": ["time", "sensors.temperature_nvme-pci-c300_temp3_Sensor_2_input,linux-mg"],
+            "data": [[1_700_000_000, [63.9, 0, 0]]],
+        ]
+        let output = try BloodCoreBridge().ingestFleet(
+            JSONSerialization.data(withJSONObject: #require(envelope))
+        )
+        let hosts = try JSONDecoder().decode(
+            [HostTelemetry].self,
+            from: JSONSerialization.data(withJSONObject: #require(
+                (JSONSerialization.jsonObject(with: output) as? [String: Any])?["hosts"]
+            ))
+        )
+        let linux = try #require(hosts.first { $0.id == "linux-mg" })
+        #expect(linux.sensors.temperatureC == nil)
+    }
+
+    @Test func nodeSummaryIncludesStaleAndOfflineHosts() async throws {
+        MockURLProtocol.handler = { _ in
+            let data = Data((
+                #"{"nodes":[{"mg":"reachable","nm":"online","state":"reachable","labels":{}},"#
+                    + #"{"mg":"stale","nm":"sleeping","state":"stale","labels":{}},"#
+                    + #"{"mg":"offline","nm":"away","state":"offline","labels":{}}]}"#
+            ).utf8)
+            return (200, data)
+        }
+        defer { MockURLProtocol.handler = nil }
+        let client = NetdataClient(session: testSession())
+        let summary = try await client.nodeSummary(at: #require(URL(string: "http://parent")))
+        #expect(summary.reachableHostCount == 1)
+        #expect(summary.hosts == ["online", "sleeping", "away"])
+    }
+
+    @Test func fleetCoreErrorsPropagateAndOptional404SensorsAreAbsent() async throws {
+        MockURLProtocol.handler = { request in
+            let url = request.url!
+            if url.path.hasSuffix("/nodes") {
+                return (200, Data(#"{"nodes":[]}"#.utf8))
+            }
+            if url.path.hasSuffix("/alerts") {
+                return (200, Data(#"{}"#.utf8))
+            }
+            let context = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "scope_contexts" }?.value
+            if context == "system.cpu" {
+                return (500, Data())
+            }
+            if context?.hasPrefix("macos.") == true || context?.hasPrefix("system.hw.") == true {
+                return (404, Data())
+            }
+            return (200, Data(#"{}"#.utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+        let client = NetdataClient(session: testSession())
+        let parent = try #require(URL(string: "http://parent"))
+        await #expect(throws: Error.self) {
+            try await client.fetchFleet(parent: parent)
+        }
+
+        MockURLProtocol.handler = { request in
+            let url = request.url!
+            if url.path.hasSuffix("/nodes") {
+                return (200, Data(#"{"nodes":[]}"#.utf8))
+            }
+            if url.path.hasSuffix("/alerts") {
+                return (200, Data(#"{}"#.utf8))
+            }
+            let context = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "scope_contexts" }?.value
+            if context?.hasPrefix("macos.") == true || context?.hasPrefix("system.hw.") == true {
+                return (404, Data())
+            }
+            return (200, Data(#"{}"#.utf8))
+        }
+        let snapshot = try await client.fetchFleet(parent: parent)
+        #expect(snapshot.hosts.isEmpty)
+    }
+
+    @Test func drilldownKeepsRequiredDataWhenOptionalUptimeFails() async throws {
+        let host = HostTelemetry(id: "mg")
+        let parent = try #require(URL(string: "http://parent"))
+        for uptimeStatus in [404, 500] {
+            MockURLProtocol.handler = { request in
+                let url = request.url!
+                let context = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first { $0.name == "scope_contexts" }?.value
+                switch context {
+                case "system.cpu":
+                    return (
+                        200,
+                        Data(#"{"labels":["time","user,mg"],"data":[[1,[25,0,0]]] }"#.utf8)
+                    )
+                case "app.cpu_utilization":
+                    return (
+                        200,
+                        Data(#"{"labels":["app.Worker_cpu_utilization@mg"],"data":[[1,[12,0,0]]] }"#
+                            .utf8)
+                    )
+                case "app.mem_usage":
+                    return (
+                        200,
+                        Data(#"{"labels":["app.Worker_mem_usage@mg"],"data":[[1,[1024,0,0]]] }"#
+                            .utf8)
+                    )
+                case "app.uptime":
+                    return (uptimeStatus, Data())
+                default:
+                    return (500, Data())
+                }
+            }
+            let result = try await NetdataClient(session: testSession())
+                .fetchDrilldown(parent: parent, host: host)
+            #expect(result.sparkline.values == [25.0])
+            #expect(result.processes.first?.cpuPercent == 12.0)
+            #expect(result.processes.first?.memoryGB == 1.0)
+        }
+    }
+
+    @Test func drilldownSystemCpuFailurePropagates() async throws {
+        MockURLProtocol.handler = { request in
+            let url = request.url!
+            let context = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "scope_contexts" }?.value
+            if context == "system.cpu" {
+                return (500, Data())
+            }
+            return (404, Data())
+        }
+        defer { MockURLProtocol.handler = nil }
+        await #expect(throws: Error.self) {
+            try await NetdataClient(session: testSession()).fetchDrilldown(
+                parent: #require(URL(string: "http://parent")),
+                host: HostTelemetry(id: "mg")
+            )
+        }
+    }
+}
+
+private final class MockURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
+
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url, let result = Self.handler?(request) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: result.0,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: result.1)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private func testSession() -> URLSession {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [MockURLProtocol.self]
+    return URLSession(configuration: configuration)
 }

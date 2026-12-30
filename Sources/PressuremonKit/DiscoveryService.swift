@@ -3,7 +3,6 @@ import Foundation
 public actor DiscoveryService {
     private let client: NetdataClient
     private let bridge: BloodCoreBridge
-    private var running = false
     public init(
         client: NetdataClient = .init(),
         bridge: BloodCoreBridge = .init()
@@ -13,9 +12,6 @@ public actor DiscoveryService {
     }
 
     public func discover() async throws -> [DiscoveryCandidate] {
-        guard !running else { return [] }
-        running = true
-        defer { running = false }
         let peers = readTailscalePeers()
         let urls: [URL] = ([URL(string: "http://127.0.0.1:19999")!] + peers.filter(\.isOnline)
             .flatMap { peer in

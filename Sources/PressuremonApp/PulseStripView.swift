@@ -20,8 +20,7 @@ struct PulseStripView: View {
                 }
                 .buttonStyle(.borderless).disabled(model.isRefreshing)
                 Button {
-                    model.onboarding = true
-                    Task { await model.refresh() }
+                    model.openOnboarding()
                 } label: { Image(systemName: "gearshape") }
                     .buttonStyle(.borderless)
             }

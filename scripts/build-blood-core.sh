@@ -9,13 +9,18 @@ fi
 if [ -z "$BLOOD" ]; then
     BLOOD="$HOME/.blood/bin/blood"
 fi
+case "$BLOOD" in
+    /*) ;;
+    */*) BLOOD="$(CDPATH= cd -- "$(dirname -- "$BLOOD")" && pwd)/$(basename -- "$BLOOD")" ;;
+esac
 if [ ! -x "$BLOOD" ]; then
     echo "Blood compiler not found or not executable: $BLOOD" >&2
     exit 1
 fi
-case "$($BLOOD --version)" in
+ACTUAL_VERSION=$("$BLOOD" --version)
+case "$ACTUAL_VERSION" in
     "blood $REQUIRED_BLOOD_VERSION "*) ;;
-    *) echo "Blood compiler must be version $REQUIRED_BLOOD_VERSION: $($BLOOD --version)" >&2; exit 1 ;;
+    *) echo "Blood compiler must be version $REQUIRED_BLOOD_VERSION: $ACTUAL_VERSION" >&2; exit 1 ;;
 esac
 mkdir -p "$ROOT/.build/blood"
 cd "$ROOT/Core/pressuremon-core"

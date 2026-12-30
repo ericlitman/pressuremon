@@ -142,6 +142,34 @@ fn chart_sum(chart: std.json.Value, dimensions: Vec<str>, mg: str) -> f64 {
     chart_sum_optional(chart, dimensions, mg) ?? 0.0
 }
 
+fn linux_cpu_temperature(chart: std.json.Value, mg: str) -> Option<f64> {
+    let labels = chart_labels(chart)
+    let row = list_at(chart_rows(chart), 0)
+    let offset: u64 = if (value_str(list_at(labels, 0)) ?? "") == "time" { 0 } else { 1 }
+    let fallback: Option<f64> = .None
+    let primary: Option<f64> = .None
+    for i in 0..list_len(labels) {
+        let label = value_str(list_at(labels, i)) ?? ""
+        if label_parts(label) is .Some((instance, node)) && node == mg {
+            let low = std.text.lower(instance)
+            let cpu_sensor = low.contains("k10temp") || low.contains("coretemp") ||
+                low.contains("zenpower") || low.contains("cpu_thermal") ||
+                low.contains("tctl") || low.contains("tdie") ||
+                low.contains("package_id") || low.contains("x86_pkg_temp")
+            if cpu_sensor {
+                if cell_value(row, i + offset) is .Some(value) {
+                    if low.contains("tctl") || low.contains("tdie") || low.contains("package") {
+                        primary = .Some(value)
+                    } else if fallback is .None {
+                        fallback = .Some(value)
+                    }
+                }
+            }
+        }
+    }
+    match primary { .Some(value) => .Some(value), .None => fallback }
+}
+
 fn mac_power_value(chart: std.json.Value, mg: str) -> Option<f64> {
     match chart_value(chart, "System Total", mg) {
         .Some(value) => .Some(value),
@@ -309,14 +337,19 @@ fn process_node(node: std.json.Value, cpu_chart: std.json.Value, load_chart: std
     let memory_total: Option<f64> = match total_from_node { .Some(value) => .Some(value), .None => fallback_total }
     let memory_used: Option<f64> = if used_mib > 0.0 { .Some(used_mib / 1024.0) } else { .None }
     let memory_percent: Option<f64> = match (memory_used, memory_total) { (.Some(used), .Some(total)) if total > 0.0 => .Some(used / total * 100.0), _ => .None }
-    let disk_used = chart_value(disk_chart, "used", mg) ?? 0.0
+    let disk_used_opt = chart_value(disk_chart, "used", mg)
     let disk_avail_opt = chart_value(disk_chart, "avail", mg)
-    let disk_avail = disk_avail_opt ?? 0.0
     let disk_reserved = chart_value(disk_chart, "reserved for root", mg) ?? 0.0
-    let disk_total = disk_used + disk_avail + disk_reserved
-    let disk_percent: Option<f64> = if disk_total > 0.0 { .Some(disk_used / disk_total * 100.0) } else { .None }
+    let disk_total_opt: Option<f64> = match (disk_used_opt, disk_avail_opt) {
+        (.Some(used), .Some(avail)) => .Some(used + avail + disk_reserved),
+        _ => .None,
+    }
+    let disk_percent: Option<f64> = match (disk_used_opt, disk_total_opt) {
+        (.Some(used), .Some(total)) if total > 0.0 => .Some(used / total * 100.0),
+        _ => .None,
+    }
     let disk_free: Option<f64> = disk_avail_opt
-    let temperature: Option<f64> = if os == "macOS" { chart_value(temp_chart, "SoC avg", mg) } else { chart_value(linux_temp_chart, "input", mg) }
+    let temperature: Option<f64> = if os == "macOS" { chart_value(temp_chart, "SoC avg", mg) } else { linux_cpu_temperature(linux_temp_chart, mg) }
     let max_temperature: Option<f64> = if os == "macOS" { chart_value(temp_chart, "SoC max", mg) } else { .None }
     let power: Option<f64> = if os == "macOS" { mac_power_value(power_chart, mg) } else { match chart_value(linux_power_chart, "input", mg) { .Some(value) => .Some(value), .None => chart_value(linux_power_chart, "average", mg) } }
     let cpu_power = chart_value(power_chart, "CPU", mg)
@@ -327,7 +360,7 @@ fn process_node(node: std.json.Value, cpu_chart: std.json.Value, load_chart: std
     let (dns, ip) = peer_for(peers, name)
     let prior_samples = history_for(prior, mg)
     let history = match cpu { .Some(value) => ring_append(prior_samples, value), .None => prior_samples }
-    HostWork { mg: mg, name: name.clone(), display: name, os, os_display, factor, product_code, model: display_model, chip, cores, total_gb: memory_total, status: host_status(state), cpu, load, memory_percent, memory_used, memory_total, disk_percent, disk_free, disk_total: if disk_total > 0.0 { .Some(disk_total) } else { .None }, temperature, max_temperature, power, cpu_power, gpu_power, thermal, swap: swap_value.map { move value => value / 1024.0 }, dns, ip, history, alerts: alerts_for(alerts_json, mg) }
+    HostWork { mg: mg, name: name.clone(), display: name, os, os_display, factor, product_code, model: display_model, chip, cores, total_gb: memory_total, status: host_status(state), cpu, load, memory_percent, memory_used, memory_total, disk_percent, disk_free, disk_total: disk_total_opt, temperature, max_temperature, power, cpu_power, gpu_power, thermal, swap: swap_value.map { move value => value / 1024.0 }, dns, ip, history, alerts: alerts_for(alerts_json, mg) }
 }
 
 fn push_optional(mut object: std.json.ObjectBuilder, key: str, value: Option<f64>) {

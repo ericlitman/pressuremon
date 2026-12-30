@@ -448,13 +448,19 @@
   "linux_temp_json": {
     "labels": [
       "time",
-      "input,linux-mg"
+      "sensors.temperature_k10temp-pci-00c3_temp1_Tctl_input,linux-mg",
+      "sensors.temperature_nvme-pci-c300_temp3_Sensor_2_input,linux-mg"
     ],
     "data": [
       [
         1700000000,
         [
           48.0,
+          0,
+          0
+        ],
+        [
+          63.9,
           0,
           0
         ]

@@ -87,6 +87,7 @@ final class AppModel: ObservableObject {
             snapshot = updated
             lastUpdated = updated.collectedAt
             lastError = nil
+            refreshExpandedDrawer(with: updated)
         } catch {
             guard isCurrent(generation) else { return }
             lastError = error.localizedDescription
@@ -135,53 +136,7 @@ final class AppModel: ObservableObject {
             cancelDrilldown(expandedID)
         }
         withAnimation(.easeInOut(duration: 0.2)) { expandedID = id }
-        guard let parent = preferences.selectedParentURL else { return }
-        drilldownTasks[id]?.cancel()
-        let token = UUID()
-        drilldownTokens[id] = token
-        drilldownErrors[id] = nil
-        loadingIDs.insert(id)
-        let task = Task { [weak self] in
-            do {
-                let result = try await self?.client.fetchDrilldown(parent: parent, host: host)
-                guard !Task.isCancelled, let self, let result else { return }
-                applyDrilldown(result, for: id, token: token)
-            } catch {
-                guard !Task.isCancelled, let self else { return }
-                applyDrilldownError(error.localizedDescription, for: id, token: token)
-            }
-        }
-        drilldownTasks[id] = task
-    }
-
-    private func applyDrilldown(_ result: HostDrilldown, for id: String, token: UUID) {
-        guard drilldownTokens[id] == token, !Task.isCancelled else { return }
-        drilldowns[id] = result
-        drilldownErrors[id] = nil
-        loadingIDs.remove(id)
-        drilldownTasks[id] = nil
-    }
-
-    private func applyDrilldownError(_ message: String, for id: String, token: UUID) {
-        guard drilldownTokens[id] == token, !Task.isCancelled else { return }
-        drilldownErrors[id] = message
-        loadingIDs.remove(id)
-        drilldownTasks[id] = nil
-    }
-
-    private func cancelDrilldown(_ id: String) {
-        drilldownTasks[id]?.cancel()
-        drilldownTasks[id] = nil
-        drilldownTokens[id] = nil
-        loadingIDs.remove(id)
-    }
-
-    private func cancelAllDrilldowns() {
-        for task in drilldownTasks.values {
-            task.cancel()
-        }
-        drilldownTasks = [:]
-        drilldownTokens = [:]
+        startDrilldown(for: host)
     }
 
     private func cancelRefresh() {
@@ -194,6 +149,28 @@ final class AppModel: ObservableObject {
     func cancelManualConnection() {
         manualConnectTask?.cancel()
         manualConnectTask = nil
+    }
+
+    func closeOnboarding() {
+        cancelManualConnection()
+        cancelRefresh()
+        onboarding = false
+    }
+
+    func openOnboarding() {
+        if #available(macOS 13.0, *) {
+            setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
+        }
+        lastError = nil
+        onboarding = true
+        Task { await refresh() }
+    }
+
+    private static func isLaunchAtLoginEnabled() -> Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        }
+        return false
     }
 
     func connectManual() {
@@ -257,9 +234,73 @@ final class AppModel: ObservableObject {
                 try service.unregister()
             }
             setupState.launchAtLogin = service.status == .enabled
+            lastError = nil
         } catch {
             lastError = error.localizedDescription
             setupState.launchAtLogin = SMAppService.mainApp.status == .enabled
         }
+    }
+}
+
+private extension AppModel {
+    func refreshExpandedDrawer(with snapshot: FleetSnapshot) {
+        guard let expandedID else { return }
+        if let host = snapshot.hosts.first(where: { $0.id == expandedID }) {
+            startDrilldown(for: host)
+        } else {
+            self.expandedID = nil
+            cancelDrilldown(expandedID)
+        }
+    }
+
+    func startDrilldown(for host: HostTelemetry) {
+        let id = host.id
+        guard let parent = preferences.selectedParentURL else { return }
+        drilldownTasks[id]?.cancel()
+        let token = UUID()
+        drilldownTokens[id] = token
+        drilldownErrors[id] = nil
+        loadingIDs.insert(id)
+        let task = Task { [weak self] in
+            do {
+                let result = try await self?.client.fetchDrilldown(parent: parent, host: host)
+                guard !Task.isCancelled, let self, let result else { return }
+                applyDrilldown(result, for: id, token: token)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                applyDrilldownError(error.localizedDescription, for: id, token: token)
+            }
+        }
+        drilldownTasks[id] = task
+    }
+
+    func applyDrilldown(_ result: HostDrilldown, for id: String, token: UUID) {
+        guard drilldownTokens[id] == token, !Task.isCancelled else { return }
+        drilldowns[id] = result
+        drilldownErrors[id] = nil
+        loadingIDs.remove(id)
+        drilldownTasks[id] = nil
+    }
+
+    func applyDrilldownError(_ message: String, for id: String, token: UUID) {
+        guard drilldownTokens[id] == token, !Task.isCancelled else { return }
+        drilldownErrors[id] = message
+        loadingIDs.remove(id)
+        drilldownTasks[id] = nil
+    }
+
+    func cancelDrilldown(_ id: String) {
+        drilldownTasks[id]?.cancel()
+        drilldownTasks[id] = nil
+        drilldownTokens[id] = nil
+        loadingIDs.remove(id)
+    }
+
+    func cancelAllDrilldowns() {
+        for task in drilldownTasks.values {
+            task.cancel()
+        }
+        drilldownTasks = [:]
+        drilldownTokens = [:]
     }
 }
