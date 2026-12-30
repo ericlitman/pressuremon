@@ -4,6 +4,8 @@ import SwiftUI
 
 struct HostDrawerView: View {
     let host: HostTelemetry
+    let drilldown: HostDrilldown?
+    let error: String?
     let isLoading: Bool
     @Binding var processSort: ProcessSort
     var body: some View {
@@ -13,10 +15,14 @@ struct HostDrawerView: View {
                     Text(host.osDisplay).font(.caption.weight(.semibold))
                     Text("30-minute CPU").font(.caption2).foregroundStyle(.secondary)
                 }
-                SparklineView(values: host.sparkline.values)
+                SparklineView(values: displayedSparkline.values)
                 if isLoading {
                     ProgressView().controlSize(.small)
                 }
+            }
+            if let error {
+                Text("Unable to load drilldown: \(error)")
+                    .font(.caption).foregroundStyle(.red)
             }
             HStack(spacing: 10) {
                 Text("Sensors").font(.caption.weight(.semibold))
@@ -95,11 +101,19 @@ struct HostDrawerView: View {
     }
 
     private var sortedProcesses: [PressuremonKit.ProcessInfo] {
-        host.processes.sorted {
+        displayedProcesses.sorted {
             let left = processSort == .cpu ? ($0.cpuPercent ?? 0) : ($0.memoryGB ?? 0)
             let right = processSort == .cpu ? ($1.cpuPercent ?? 0) : ($1.memoryGB ?? 0)
             return left == right ? $0.name < $1.name : left > right
         }
+    }
+
+    private var displayedSparkline: Sparkline {
+        drilldown?.sparkline ?? host.sparkline
+    }
+
+    private var displayedProcesses: [PressuremonKit.ProcessInfo] {
+        drilldown?.processes ?? host.processes
     }
 
     private func sensor(_ text: String) -> some View {

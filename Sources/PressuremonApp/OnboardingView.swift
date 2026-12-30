@@ -32,13 +32,14 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Image(systemName: "server.rack"); Text(candidate.baseURL.absoluteString)
-                            .font(.callout.weight(.semibold)); Spacer(); Text("Parent")
+                            .font(.callout.weight(.semibold)); Spacer(); Text(candidate
+                                .isParent ? "Parent" : "Agent")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Text("\(candidate.reachableHostCount) hosts discovered").font(.caption)
                         .foregroundStyle(.secondary)
-                    hostSelection
+                    hostSelection(for: candidate)
                     Button("Start Monitoring") { model.startMonitoring(candidate) }
                         .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
                 }
@@ -57,8 +58,8 @@ struct OnboardingView: View {
         }
     }
 
-    private var hostSelection: some View {
-        let hosts = Array(Set(model.setupState.candidates.flatMap(\.hosts))).sorted()
+    private func hostSelection(for candidate: DiscoveryCandidate) -> some View {
+        let hosts = candidate.hosts.sorted()
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 5) {
                 ForEach(hosts, id: \.self) { host in
@@ -84,7 +85,7 @@ struct OnboardingView: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             HStack {
-                Button("Back") { model.setupState.phase = .ready }
+                Button("Back") { model.cancelManualConnection(); model.setupState.phase = .ready }
                     .buttonStyle(.link); Spacer(); Button("Connect") { model.connectManual() }
                     .buttonStyle(.borderedProminent)
             }

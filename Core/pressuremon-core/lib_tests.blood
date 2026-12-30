@@ -34,8 +34,8 @@ test "split labels" {
 
 test "chart values" {
  let chart = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"user,mg\",\"SoC avg,mg\"],\"data\":[[1,[93.4,0,0],[61.8,0,0]]]}", 128)?
- assert (chart_value(chart.clone(), "user", "mg") ?? 0.0f64) == 93.4
- assert (chart_value(chart.clone(), "SoC avg", "mg") ?? 0.0f64) == 61.8
+ assert (chart_value(chart, "user", "mg") ?? 0.0f64) == 93.4
+ assert (chart_value(chart, "SoC avg", "mg") ?? 0.0f64) == 61.8
 }
 
 test "maps operating systems to form factors" {
@@ -47,12 +47,38 @@ test "maps operating systems to form factors" {
 
 test "optional cpu and alert filtering" {
  let empty = std.json.decode_value_bytes(b"{}", 128)?
- assert chart_sum_optional(empty.clone(), ["user", "system"], "mg") is .None
- let alerts = std.json.decode_value_bytes(b"{\"nodes\":[{\"mg\":\"mg\"}],\"alert_instances\":[{\"ni\":0,\"nm\":\"noise\",\"ch\":\"CoreSimulator\",\"ch_n\":\"\",\"sum\":\"noise\",\"st\":\"WARNING\"},{\"ni\":0,\"nm\":\"real\",\"ch\":\"disk.space./\",\"ch_n\":\"disk.space./\",\"sum\":\"Root disk\",\"st\":\"CRITICAL\"}]}", 256)?
+ assert chart_sum_optional(empty, ["user", "system"], "mg") is .None
+ let alerts = std.json.decode_value_bytes(b"{\"nodes\":[{\"mg\":\"mg\"}],\"alert_instances\":[{\"ni\":0,\"nm\":\"noise\",\"ch\":\"disk_space./coresimulator\",\"ch_n\":\"\",\"ctx\":\"disk.space\",\"sum\":\"noise\",\"st\":\"WARNING\"},{\"ni\":0,\"nm\":\"cryptex_noise\",\"ch\":\"disk_inodes./com.apple.security.cryptexd/mnt\",\"ch_n\":\"\",\"ctx\":\"disk.inodes\",\"sum\":\"noise\",\"st\":\"WARNING\"},{\"ni\":0,\"nm\":\"device_noise\",\"ch\":\"disk_space./devicefs\",\"ch_n\":\"\",\"ctx\":\"disk.space\",\"sum\":\"noise\",\"st\":\"WARNING\"},{\"ni\":0,\"nm\":\"service\",\"ch\":\"cryptexd\",\"ch_n\":\"\",\"ctx\":\"services\",\"sum\":\"service\",\"st\":\"WARNING\"},{\"ni\":0,\"nm\":\"real\",\"ch\":\"disk.space./\",\"ch_n\":\"disk.space./\",\"sum\":\"Root disk\",\"st\":\"CRITICAL\"}]}", 1024)?
  let found = alerts_for(alerts, "mg")
- assert found.len() == 1
- assert found[0].0 == "real"
- assert found[0].1 == "CRITICAL"
+ assert found.len() == 2
+ assert found[0].0 == "service"
+ assert found[1].0 == "real"
+ assert found[1].1 == "CRITICAL"
+}
+
+test "ranking and drilldown omit fabricated values" {
+ let ranked = rank(std.json.decode_value_bytes(b"[{\"base_url\":\"http://host:19999\",\"is_parent\":true,\"reachable_host_count\":1,\"is_local\":false},{\"base_url\":\"https://host:19998\",\"is_parent\":true,\"reachable_host_count\":1,\"is_local\":false}]", 256)?)
+ assert value_str(object_field(list_at(ranked, 0), "base_url")) == .Some("https://host:19998")
+ let drilldown = parse_drilldown(std.json.decode_value_bytes(b"{\"mg\":\"mg\",\"sparkline_json\":{\"labels\":[\"time\",\"user,mg\"],\"data\":[[1,null],[2,[4,0,0]]]},\"app_cpu_json\":{\"labels\":[\"app.quiet_cpu_utilization@mg\"],\"data\":[[100,0.01]]},\"app_mem_json\":{\"labels\":[\"app.quiet_mem_usage@mg\"],\"data\":[[100,0.001]]},\"app_uptime_json\":{} }", 512)?)
+ assert list_len(object_field(drilldown, "sparkline")) == 1
+ assert list_len(object_field(drilldown, "processes")) == 1
+ let process = list_at(object_field(drilldown, "processes"), 0)
+ assert object_get(process, "runtimeSeconds") is .Some(.Null)
+ assert object_get(process, "cpuPercent") is .Some(.Number { .. })
+}
+
+test "peer selection prefers online and empty dns is absent" {
+ let peers = std.json.decode_value_bytes(b"[{\"host_name\":\"studio\",\"dns_name\":\"\",\"ip\":\"offline\",\"is_online\":false},{\"host_name\":\"studio\",\"dns_name\":\"studio.tailnet\",\"ip\":\"online\",\"is_online\":true}]", 256)?
+ let selected = peer_for(peers, "studio")
+ assert selected.1 == .Some("online")
+}
+
+test "mac fallback and full disk preserve observed values" {
+ let node = std.json.decode_value_bytes(b"{\"mg\":\"mg\",\"nm\":\"mac\",\"state\":\"reachable\",\"os\":{\"id\":\"macOS\",\"nm\":\"macOS\",\"v\":\"15\"},\"labels\":{\"_system_ram_total\":\"bad\"}}", 256)?
+ let input = std.json.decode_value_bytes(b"{\"ram_json\":{\"labels\":[\"time\",\"free,mg\",\"active,mg\",\"inactive,mg\",\"wired,mg\",\"compressor,mg\",\"speculative,mg\"],\"data\":[[1,[100,0,0],[100,0,0],[100,0,0],[100,0,0],[100,0,0],[100,0,0]]]},\"disk_json\":{\"labels\":[\"time\",\"used,mg\",\"avail,mg\",\"reserved for root,mg\"],\"data\":[[1,[100,0,0],[0,0,0],[0,0,0]]]},\"prior_history\":{},\"tailscale_peers\":[],\"alerts_json\":{}}", 512)?
+ let host = process_node(node, object_field(input, "cpu_json"), object_field(input, "load_json"), object_field(input, "ram_json"), object_field(input, "swap_json"), object_field(input, "disk_json"), object_field(input, "mac_temp_json"), object_field(input, "mac_power_json"), object_field(input, "mac_thermal_json"), object_field(input, "linux_temp_json"), object_field(input, "linux_power_json"), std.json.decode_value_bytes(b"{}", 64)?, std.json.decode_value_bytes(b"[]", 64)?, std.json.decode_value_bytes(b"{}", 64)?)
+ assert host.disk_free == .Some(0.0)
+ assert (host.memory_percent ?? 101.0) <= 100.0
 }
 
 test "power dimension precedence" {

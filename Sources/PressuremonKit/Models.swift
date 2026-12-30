@@ -192,6 +192,15 @@ public struct Sparkline: Codable, Sendable, Equatable {
     }
 }
 
+public struct HostDrilldown: Codable, Sendable, Equatable {
+    public var sparkline: Sparkline
+    public var processes: [ProcessInfo]
+    public init(sparkline: Sparkline = .init(), processes: [ProcessInfo] = []) {
+        self.sparkline = sparkline
+        self.processes = processes
+    }
+}
+
 public struct DeepLinkSet: Codable, Sendable, Equatable {
     public var netdata: URL?
     public var ssh: URL?

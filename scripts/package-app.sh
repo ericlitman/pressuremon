@@ -19,7 +19,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSAppTransportSecurity</key><dict>
-<key>NSAllowsArbitraryLoads</key><true/>
+<key>NSAllowsLocalNetworking</key><true/>
+<key>NSExceptionDomains</key><dict>
+<key>ts.net</key><dict>
+<key>NSIncludesSubdomains</key><true/>
+<key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
+</dict>
+</dict>
 </dict>
 </dict></plist>
 PLIST

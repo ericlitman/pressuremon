@@ -6,6 +6,3 @@ disabled_rules:
   - trailing_comma
   - opening_brace
   - switch_case_alignment
-  - cyclomatic_complexity
-  - function_body_length
-  - file_length

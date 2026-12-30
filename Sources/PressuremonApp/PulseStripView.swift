@@ -36,6 +36,8 @@ struct PulseStripView: View {
                             if model.expandedID == host.id {
                                 HostDrawerView(
                                     host: host,
+                                    drilldown: model.drilldowns[host.id],
+                                    error: model.drilldownErrors[host.id],
                                     isLoading: model.loadingIDs.contains(host.id),
                                     processSort: $processSort
                                 )

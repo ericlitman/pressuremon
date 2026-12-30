@@ -51,6 +51,15 @@ public struct NetdataClient: Sendable {
     {
         let nodesData = try await get(parent.appending(path: "api/v2/nodes"))
         _ = try parseNodes(nodesData)
+        var alertComponents = URLComponents(
+            url: parent.appending(path: "api/v2/alerts"),
+            resolvingAgainstBaseURL: false
+        )!
+        alertComponents.queryItems = [
+            URLQueryItem(name: "status", value: "raised"),
+            URLQueryItem(name: "options", value: "instances"),
+        ]
+        let alertsData = try await get(alertComponents.url!)
         let contexts = [
             "system.cpu", "system.load", "system.ram", "mem.swap", "disk.space",
             "macos.apple_silicon_temperature", "macos.apple_silicon_power",
@@ -61,17 +70,6 @@ public struct NetdataClient: Sendable {
             of: (String, Data?).self,
             returning: [String: Data].self
         ) { group in
-            group.addTask {
-                var components = URLComponents(
-                    url: parent.appending(path: "api/v2/alerts"),
-                    resolvingAgainstBaseURL: false
-                )!
-                components.queryItems = [
-                    URLQueryItem(name: "status", value: "raised"),
-                    URLQueryItem(name: "options", value: "instances"),
-                ]
-                return await ("alerts", try? get(components.url!))
-            }
             for context in contexts {
                 group.addTask {
                     let after = context.hasPrefix("macos.") || context
@@ -93,7 +91,7 @@ public struct NetdataClient: Sendable {
         let envelope = try makeFleetEnvelope(FleetEnvelopeInput(
             parent: parent, nodes: nodesData, payloads: payloads,
             priorHistory: priorHistory, peers: tailscalePeers,
-            alerts: payloads["alerts"] ?? Data("{}".utf8), now: now
+            alerts: alertsData, now: now
         ))
         let normalized = try bridge.ingestFleet(envelope)
         let decoded = try JSONDecoder().decode(IngestOutput.self, from: normalized)
@@ -101,44 +99,35 @@ public struct NetdataClient: Sendable {
         return FleetSnapshot(hosts: hosts, collectedAt: now, history: decoded.history)
     }
 
-    public func fetchDrilldown(parent: URL, host: HostTelemetry) async throws -> HostTelemetry {
-        let requests = await withTaskGroup(
-            of: (String, Data?).self,
-            returning: [String: Data].self
-        ) { group in
-            group.addTask { await (
-                "sparkline",
-                try? get(dataURL(parent: parent, context: "system.cpu", node: host.nodeName,
-                                 groupBy: "dimension", after: -1800,
-                                 points: 30))
-            ) }
-            for name in ["app.cpu_utilization", "app.mem_usage", "app.uptime"] {
-                group.addTask { await (
-                    name,
-                    try? get(dataURL(parent: parent, context: name, node: host.nodeName,
-                                     groupBy: "instance", after: -30,
-                                     points: 1))
-                ) }
-            }
-            var output: [String: Data] = [:]
-            for await (name, data) in group where data != nil {
-                output[name] = data
-            }
-            return output
-        }
+    public func fetchDrilldown(parent: URL, host: HostTelemetry) async throws -> HostDrilldown {
+        async let sparklineData = get(dataURL(parent: parent, context: "system.cpu", node: host.id,
+                                              groupBy: "dimension", after: -1800, points: 30))
+        async let cpuData = get(dataURL(
+            parent: parent,
+            context: "app.cpu_utilization",
+            node: host.id,
+            groupBy: "instance",
+            after: -30,
+            points: 1
+        ))
+        async let memoryData = get(dataURL(parent: parent, context: "app.mem_usage", node: host.id,
+                                           groupBy: "instance", after: -30, points: 1))
+        async let uptimeData = get(dataURL(parent: parent, context: "app.uptime", node: host.id,
+                                           groupBy: "instance", after: -30, points: 1))
+        let (sparkline, cpu, memory, uptime) = try await (
+            sparklineData, cpuData, memoryData, uptimeData
+        )
         let envelope = try JSONSerialization.data(withJSONObject: [
             "mg": host.id,
-            "sparkline_json": jsonObject(requests["sparkline"] ?? Data("{}".utf8)),
-            "app_cpu_json": jsonObject(requests["app.cpu_utilization"] ?? Data("{}".utf8)),
-            "app_mem_json": jsonObject(requests["app.mem_usage"] ?? Data("{}".utf8)),
-            "app_uptime_json": jsonObject(requests["app.uptime"] ?? Data("{}".utf8)),
+            "sparkline_json": jsonObject(sparkline),
+            "app_cpu_json": jsonObject(cpu),
+            "app_mem_json": jsonObject(memory),
+            "app_uptime_json": jsonObject(uptime),
         ])
         let normalized = try bridge.parseDrilldown(envelope)
         let drilldown = try JSONDecoder().decode(DrilldownOutput.self, from: normalized)
-        var updated = host
-        updated.sparkline = Sparkline(values: drilldown.sparkline)
-        updated.processes = drilldown.processes
-        return updated
+        return HostDrilldown(sparkline: Sparkline(values: drilldown.sparkline),
+                             processes: drilldown.processes)
     }
 
     public func nodeSummary(at url: URL) async throws -> NodeSummary {
@@ -151,14 +140,15 @@ public struct NetdataClient: Sendable {
 
     public func checkReachability(_ url: URL) async -> Bool {
         do {
-            _ = try await get(url.appending(path: "api/v2/nodes"))
+            _ = try await nodeSummary(at: url)
             return true
         } catch { return false }
     }
 
     private func attachLinks(_ host: HostTelemetry, parent: URL) -> HostTelemetry {
         var output = host
-        let endpoint = host.tailscaleDNS ?? host.tailscaleIP ?? host.nodeName
+        let endpoint = [host.tailscaleDNS, host.tailscaleIP]
+            .compactMap { $0?.isEmpty == false ? $0 : nil }.first ?? host.nodeName
         output.links = DeepLinkSet(
             netdata: DeepLinks.netdata(base: parent, node: host.nodeName),
             ssh: DeepLinks.ssh(host: endpoint),
@@ -184,6 +174,7 @@ public struct NetdataClient: Sendable {
                 "host_name": $0.hostName,
                 "dns_name": $0.dnsName as Any,
                 "ip": $0.ipAddress as Any,
+                "is_online": $0.isOnline,
             ] },
         ]
         object["alerts_json"] = try jsonObject(alerts)

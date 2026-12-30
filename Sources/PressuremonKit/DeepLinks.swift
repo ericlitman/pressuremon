@@ -3,7 +3,12 @@ import Foundation
 public enum DeepLinks {
     public static func netdata(base: URL, node: String) -> URL? {
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
-        components?.path = "/"
+        if components?.path.isEmpty == true {
+            components?.path = "/"
+        }
+        components?.user = nil
+        components?.password = nil
+        components?.query = nil
         components?.fragment = "host=\(node)"
         return components?.url
     }
