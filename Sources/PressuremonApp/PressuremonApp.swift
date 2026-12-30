@@ -20,11 +20,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.contentSize = NSSize(width: 548, height: 620)
         let controller = NSHostingController(rootView: RootView(model: model))
+        let containerController = NSViewController()
+        containerController.addChild(controller)
         if #available(macOS 26.0, *) {
             let glassView = NSGlassEffectView()
             glassView.contentView = controller.view
-            popover.contentViewController = NSViewController()
-            popover.contentViewController?.view = glassView
+            containerController.view = glassView
+            popover.contentViewController = containerController
         } else {
             let visualEffect = NSVisualEffectView()
             visualEffect.material = .popover
@@ -38,9 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 controller.view.topAnchor.constraint(equalTo: visualEffect.topAnchor),
                 controller.view.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
             ])
-            popover.contentViewController = NSViewController()
-            popover.contentViewController?.view = visualEffect
+            containerController.view = visualEffect
+            popover.contentViewController = containerController
         }
+        model.setTimer()
         Task { await model.refresh() }
     }
 
@@ -78,7 +81,5 @@ struct RootView: View {
         }
         .padding(16)
         .frame(width: 548, height: 620)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.72))
-        .task { model.setTimer() }
     }
 }

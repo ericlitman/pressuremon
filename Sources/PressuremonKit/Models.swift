@@ -15,6 +15,23 @@ public struct FleetSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+public struct HostAlert: Codable, Sendable, Equatable, Identifiable {
+    public var id: String {
+        "\(name)-\(chart)-\(status)"
+    }
+
+    public var name: String
+    public var status: String
+    public var summary: String
+    public var chart: String
+    public init(name: String, status: String, summary: String, chart: String) {
+        self.name = name
+        self.status = status
+        self.summary = summary
+        self.chart = chart
+    }
+}
+
 public struct HostTelemetry: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var nodeName: String
@@ -33,6 +50,7 @@ public struct HostTelemetry: Codable, Sendable, Equatable, Identifiable {
     public var links: DeepLinkSet
     public var tailscaleDNS: String?
     public var tailscaleIP: String?
+    public var alerts: [HostAlert]
 
     public init(id: String, nodeName: String? = nil, displayName: String? = nil,
                 operatingSystem: HostOS = .unknown, osDisplay: String = "",
@@ -41,7 +59,8 @@ public struct HostTelemetry: Codable, Sendable, Equatable, Identifiable {
                 memory: MemoryMetric = .init(), disk: DiskMetric = .init(),
                 sensors: Sensors = .init(), sparkline: Sparkline = .init(),
                 processes: [ProcessInfo] = [], links: DeepLinkSet = .init(),
-                tailscaleDNS: String? = nil, tailscaleIP: String? = nil)
+                tailscaleDNS: String? = nil, tailscaleIP: String? = nil,
+                alerts: [HostAlert] = [])
     {
         self.id = id
         self.nodeName = nodeName ?? id
@@ -60,25 +79,30 @@ public struct HostTelemetry: Codable, Sendable, Equatable, Identifiable {
         self.links = links
         self.tailscaleDNS = tailscaleDNS
         self.tailscaleIP = tailscaleIP
+        self.alerts = alerts
     }
 }
 
 public enum HostOS: String, Codable, Sendable { case macOS, linux, unknown }
 public enum HostStatus: String, Codable, Sendable { case reachable, stale, offline, unknown }
-public enum FormFactor: String, Codable, Sendable { case macStudio, macMini, macBookPro, miniPC }
+public enum FormFactor: String, Codable,
+    Sendable { case mac, linux, macStudio, macMini, macBookPro, miniPC }
 
 public struct HardwareInfo: Codable, Sendable, Equatable {
     public var model: String?
+    public var productCode: String?
     public var chip: String?
     public var cores: Int?
     public var totalMemoryGB: Double?
     public init(
         model: String? = nil,
+        productCode: String? = nil,
         chip: String? = nil,
         cores: Int? = nil,
         totalMemoryGB: Double? = nil
     ) {
         self.model = model
+        self.productCode = productCode
         self.chip = chip
         self.cores = cores
         self.totalMemoryGB = totalMemoryGB
@@ -155,22 +179,9 @@ public struct ProcessInfo: Codable, Sendable, Equatable, Identifiable {
     {
         self.name = name
         self.runtimeSeconds = runtimeSeconds
-        self.runtime = runtime ?? runtimeSeconds.map(Self.formatRuntime)
+        self.runtime = runtime
         self.cpuPercent = cpuPercent
         self.memoryGB = memoryGB
-    }
-
-    public static func formatRuntime(_ seconds: Int64) -> String {
-        if seconds >= 86400 {
-            return "\(seconds / 86400)d \((seconds % 86400) / 3600)h"
-        }
-        if seconds >= 3600 {
-            return "\(seconds / 3600)h \((seconds % 3600) / 60)m"
-        }
-        if seconds >= 60 {
-            return "\(seconds / 60)m"
-        }
-        return "\(seconds)s"
     }
 }
 
@@ -217,17 +228,15 @@ public struct OnboardingState: Codable, Sendable, Equatable {
     public enum Phase: String, Codable, Sendable { case discovering, ready, manual }
     public var phase: Phase
     public var candidates: [DiscoveryCandidate]
-    public var includedHostIDs: Set<String>
     public var launchAtLogin: Bool
     public var manualURL: String
     public var manualError: String?
     public init(phase: Phase = .discovering, candidates: [DiscoveryCandidate] = [],
-                includedHostIDs: Set<String> = [], launchAtLogin: Bool = false,
+                launchAtLogin: Bool = false,
                 manualURL: String = "", manualError: String? = nil)
     {
         self.phase = phase
         self.candidates = candidates
-        self.includedHostIDs = includedHostIDs
         self.launchAtLogin = launchAtLogin
         self.manualURL = manualURL
         self.manualError = manualError

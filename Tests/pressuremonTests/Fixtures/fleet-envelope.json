@@ -1,0 +1,480 @@
+{
+  "nodes_json": {
+    "nodes": [
+      {
+        "mg": "mac-mg",
+        "nm": "studio",
+        "state": "reachable",
+        "labels": {
+          "_os_name": "macOS",
+          "_system_cores": "12",
+          "_system_ram_total": "34359738368",
+          "_system_cpu_model": "Apple M2",
+          "_hostname": "studio",
+          "_hw_product_name": "Mac14.14 / Apple M2 Max"
+        },
+        "os": {
+          "id": "macOS",
+          "nm": "macOS",
+          "v": "14.0"
+        }
+      },
+      {
+        "mg": "nocpu-mg",
+        "nm": "missing-cpu",
+        "state": "reachable",
+        "labels": {
+          "_os_name": "macOS",
+          "_system_cores": "8",
+          "_system_ram_total": "17179869184",
+          "_system_cpu_model": "Apple M2",
+          "_hostname": "missing-cpu",
+          "_hw_product_name": "Mac14.14 / Apple M2 Max"
+        },
+        "os": {
+          "id": "macOS",
+          "nm": "macOS",
+          "v": "14.0"
+        }
+      },
+      {
+        "mg": "stale-mg",
+        "nm": "old-host",
+        "state": "stale",
+        "labels": {
+          "_os_name": "macOS",
+          "_system_cores": "8",
+          "_system_ram_total": "17179869184",
+          "_system_cpu_model": "Apple M2",
+          "_hostname": "old-host",
+          "_hw_product_name": "Mac14.14 / Apple M2 Max"
+        },
+        "os": {
+          "id": "macOS",
+          "nm": "macOS",
+          "v": "14.0"
+        }
+      },
+      {
+        "mg": "linux-mg",
+        "nm": "server",
+        "state": "reachable",
+        "labels": {
+          "_os_name": "linux",
+          "_system_cores": "8",
+          "_system_ram_total": "17179869184",
+          "_system_cpu_model": "Intel Xeon",
+          "_hostname": "server"
+        },
+        "os": {
+          "id": "linux",
+          "nm": "linux",
+          "v": "6.8"
+        }
+      }
+    ]
+  },
+  "now_epoch": 1700000100,
+  "prior_history": {
+    "mac-mg": [
+      10.0
+    ],
+    "nocpu-mg": [
+      20.0
+    ],
+    "stale-mg": [
+      30.0
+    ]
+  },
+  "tailscale_peers": [],
+  "alerts_json": {
+    "nodes": [
+      {
+        "mg": "mac-mg"
+      },
+      {
+        "mg": "nocpu-mg"
+      },
+      {
+        "mg": "stale-mg"
+      },
+      {
+        "mg": "linux-mg"
+      }
+    ],
+    "alert_instances": [
+      {
+        "ni": 0,
+        "nm": "disk_space_usage",
+        "ch": "disk_space./Library/Developer/CoreSimulator/Volumes/iOS",
+        "ch_n": "disk_space./Library/Developer/CoreSimulator/Volumes/iOS",
+        "st": "WARNING",
+        "sum": "CoreSimulator disk"
+      },
+      {
+        "ni": 0,
+        "nm": "cryptexd_usage",
+        "ch": "cryptexd",
+        "ch_n": "cryptexd",
+        "st": "CRITICAL",
+        "sum": "cryptexd"
+      },
+      {
+        "ni": 0,
+        "nm": "devicefs_usage",
+        "ch": "devicefs",
+        "ch_n": "devicefs",
+        "st": "WARNING",
+        "sum": "devicefs"
+      },
+      {
+        "ni": 0,
+        "nm": "disk_space_usage",
+        "ch": "disk_space./",
+        "ch_n": "disk_space./",
+        "st": "WARNING",
+        "sum": "Root disk above threshold"
+      }
+    ]
+  },
+  "cpu_json": {
+    "labels": [
+      "time",
+      "user,mac-mg",
+      "system,mac-mg",
+      "user,stale-mg",
+      "user,linux-mg",
+      "system,linux-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          12,
+          0,
+          0
+        ],
+        [
+          8,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          20,
+          0,
+          0
+        ],
+        [
+          10,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "load_json": {
+    "labels": [
+      "time",
+      "load1,mac-mg",
+      "load1,nocpu-mg",
+      "load1,stale-mg",
+      "load1,linux-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          2.5,
+          0,
+          0
+        ],
+        [
+          1.0,
+          0,
+          0
+        ],
+        [
+          0.2,
+          0,
+          0
+        ],
+        [
+          3.2,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "ram_json": {
+    "labels": [
+      "time",
+      "active,mac-mg",
+      "wired,mac-mg",
+      "free,mac-mg",
+      "used,mac-mg",
+      "active,nocpu-mg",
+      "active,stale-mg",
+      "used,linux-mg",
+      "free,linux-mg",
+      "cached,linux-mg",
+      "buffers,linux-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          4096,
+          0,
+          0
+        ],
+        [
+          1024,
+          0,
+          0
+        ],
+        [
+          4096,
+          0,
+          0
+        ],
+        [
+          5120,
+          0,
+          0
+        ],
+        [
+          2048,
+          0,
+          0
+        ],
+        [
+          1024,
+          0,
+          0
+        ],
+        [
+          4096,
+          0,
+          0
+        ],
+        [
+          4096,
+          0,
+          0
+        ],
+        [
+          1024,
+          0,
+          0
+        ],
+        [
+          512,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "swap_json": {
+    "labels": [
+      "time",
+      "used,mac-mg",
+      "used,nocpu-mg",
+      "used,linux-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          512,
+          0,
+          0
+        ],
+        [
+          128,
+          0,
+          0
+        ],
+        [
+          256,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "disk_json": {
+    "labels": [
+      "time",
+      "used,mac-mg",
+      "avail,mac-mg",
+      "used,nocpu-mg",
+      "avail,nocpu-mg",
+      "used,stale-mg",
+      "avail,stale-mg",
+      "used,linux-mg",
+      "avail,linux-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          400,
+          0,
+          0
+        ],
+        [
+          600,
+          0,
+          0
+        ],
+        [
+          200,
+          0,
+          0
+        ],
+        [
+          800,
+          0,
+          0
+        ],
+        [
+          100,
+          0,
+          0
+        ],
+        [
+          900,
+          0,
+          0
+        ],
+        [
+          300,
+          0,
+          0
+        ],
+        [
+          700,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "mac_temp_json": {
+    "labels": [
+      "time",
+      "SoC avg,mac-mg",
+      "SoC max,mac-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          55.5,
+          0,
+          0
+        ],
+        [
+          71.2,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "mac_power_json": {
+    "labels": [
+      "time",
+      "System Total,mac-mg",
+      "SoC,mac-mg",
+      "SoC Total,mac-mg",
+      "CPU,mac-mg",
+      "GPU,mac-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          42.0,
+          0,
+          0
+        ],
+        [
+          30.0,
+          0,
+          0
+        ],
+        [
+          25.0,
+          0,
+          0
+        ],
+        [
+          18.0,
+          0,
+          0
+        ],
+        [
+          9.0,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "mac_thermal_json": {
+    "labels": [
+      "time",
+      "Pressure,mac-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          0.2,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "linux_temp_json": {
+    "labels": [
+      "time",
+      "input,linux-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          48.0,
+          0,
+          0
+        ]
+      ]
+    ]
+  },
+  "linux_power_json": {
+    "labels": [
+      "time",
+      "input,linux-mg"
+    ],
+    "data": [
+      [
+        1700000000,
+        [
+          65.0,
+          0,
+          0
+        ]
+      ]
+    ]
+  }
+}

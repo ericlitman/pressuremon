@@ -31,6 +31,7 @@ let package = Package(
             name: "PressuremonTests",
             dependencies: ["PressuremonKit"],
             path: "Tests/PressuremonTests",
+            exclude: ["Fixtures"],
             swiftSettings: [.enableUpcomingFeature("ApproachableConcurrency")]
         ),
     ]

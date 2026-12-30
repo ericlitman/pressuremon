@@ -38,7 +38,7 @@ struct OnboardingView: View {
                     }
                     Text("\(candidate.reachableHostCount) hosts discovered").font(.caption)
                         .foregroundStyle(.secondary)
-                    FlowChips(values: candidate.hosts)
+                    hostSelection
                     Button("Start Monitoring") { model.startMonitoring(candidate) }
                         .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
                 }
@@ -57,6 +57,22 @@ struct OnboardingView: View {
         }
     }
 
+    private var hostSelection: some View {
+        let hosts = Array(Set(model.setupState.candidates.flatMap(\.hosts))).sorted()
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 5) {
+                ForEach(hosts, id: \.self) { host in
+                    Toggle(host, isOn: Binding(
+                        get: { !model.hiddenHostIDs.contains(host) },
+                        set: { model.setHostIncluded(host, $0) }
+                    ))
+                    .toggleStyle(.checkbox)
+                }
+            }
+        }
+        .frame(maxHeight: 180)
+    }
+
     private var manual: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Manual server").font(.title3.weight(.semibold))
@@ -73,17 +89,5 @@ struct OnboardingView: View {
                     .buttonStyle(.borderedProminent)
             }
         }
-    }
-}
-
-private struct FlowChips: View {
-    let values: [String]
-    var body: some View {
-        HStack(spacing: 5) { ForEach(values.prefix(8), id: \.self) { value in
-            Text(value).font(.caption2).padding(
-                .horizontal,
-                7
-            ).padding(.vertical, 4).background(.thinMaterial).clipShape(Capsule())
-        } }
     }
 }

@@ -8,18 +8,17 @@ public enum DeepLinks {
         return components?.url
     }
 
-    public static func ssh(host: String, user: String? = nil) -> URL? {
-        build(scheme: "ssh", host: host, user: user)
+    public static func ssh(host: String) -> URL? {
+        build(scheme: "ssh", host: host)
     }
 
     public static func vnc(host: String) -> URL? {
-        build(scheme: "vnc", host: host, user: nil)
+        build(scheme: "vnc", host: host)
     }
 
-    private static func build(scheme: String, host: String, user: String?) -> URL? {
+    private static func build(scheme: String, host: String) -> URL? {
         var components = URLComponents(); components.scheme = scheme
         components.host = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        components.user = user
         return components.url
     }
 }

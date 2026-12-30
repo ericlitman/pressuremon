@@ -18,5 +18,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSAppTransportSecurity</key><dict>
+<key>NSAllowsArbitraryLoads</key><true/>
+</dict>
 </dict></plist>
 PLIST

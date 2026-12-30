@@ -8,7 +8,7 @@ struct PulseStripView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text("Pressuremon").font(.title3.weight(.semibold))
-                Text("\(liveCount)/\(model.snapshot.hosts.count) live")
+                Text("\(liveCount)/\(visibleHosts.count) live")
                     .font(.caption.monospacedDigit()).padding(
                         .horizontal,
                         8
@@ -19,13 +19,16 @@ struct PulseStripView: View {
                         .rotationEffect(.degrees(model.isRefreshing ? 360 : 0))
                 }
                 .buttonStyle(.borderless).disabled(model.isRefreshing)
-                Button { model.onboarding = true } label: { Image(systemName: "gearshape") }
+                Button {
+                    model.onboarding = true
+                    Task { await model.refresh() }
+                } label: { Image(systemName: "gearshape") }
                     .buttonStyle(.borderless)
             }
             .padding(.bottom, 12)
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(model.snapshot.hosts) { host in
+                    ForEach(visibleHosts) { host in
                         VStack(spacing: 0) {
                             HostPulseRow(host: host, expanded: model.expandedID == host.id) {
                                 model.expand(host)
@@ -37,16 +40,41 @@ struct PulseStripView: View {
                                     processSort: $processSort
                                 )
                             }
+                            Divider().opacity(0.25)
                         }
                         .contentShape(Rectangle())
                     }
                 }
             }
+            HStack {
+                if let error = model.lastError {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(error).lineLimit(1)
+                } else if let lastUpdated = model.lastUpdated {
+                    Text(updatedText(lastUpdated))
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8)
+        }
+    }
+
+    private var visibleHosts: [HostTelemetry] {
+        model.snapshot.hosts.filter {
+            !model.hiddenHostIDs.contains($0.id) && !model.hiddenHostIDs.contains($0.nodeName)
         }
     }
 
     private var liveCount: Int {
-        model.snapshot.hosts.filter { $0.status == .reachable }.count
+        visibleHosts.filter { $0.status == .reachable }.count
+    }
+
+    private func updatedText(_ date: Date) -> String {
+        let relative = RelativeDateTimeFormatter()
+        relative.unitsStyle = .short
+        return "Updated " + relative.localizedString(for: date, relativeTo: .now)
     }
 }
 
@@ -57,7 +85,7 @@ private struct HostPulseRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                HardwareSilhouetteView(formFactor: host.formFactor)
+                HardwareSilhouetteView(host: host)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(host.displayName).font(.callout.weight(.semibold))
@@ -89,6 +117,16 @@ private struct HostPulseRow: View {
                     detail: host.disk.freeGB.map { String(format: "%.0f GB free", $0) },
                     warning: (host.disk.percentUsed ?? 0) >= 80
                 )
+                if !host.alerts.isEmpty {
+                    Text("\(host.alerts.count)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(host.alerts
+                            .contains { $0.status == "CRITICAL" } ? .red : .orange)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background((host.alerts.contains { $0.status == "CRITICAL" } ? Color
+                                .red : .orange).opacity(0.13))
+                        .clipShape(Capsule())
+                }
                 Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -102,8 +140,9 @@ private struct HostPulseRow: View {
     }
 
     private var subtitle: String {
-        [
-            host.hardware.model,
+        let model = HardwareSilhouetteView.displayName(for: host)
+        return [
+            model == host.displayName ? nil : model,
             host.hardware.chip,
             host.hardware.cores.map { "\($0)c" },
             host.hardware.totalMemoryGB.map { String(format: "%.0f GB", $0) },
@@ -131,12 +170,17 @@ private struct MetricColumn: View {
                 .foregroundStyle(warning ? .orange : .primary)
             Text(detail ?? "—").font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary)
                 .lineLimit(1)
-            Capsule().fill(warning ? Color.orange : Color.accentColor).frame(width: 66, height: 3.5)
-                .scaleEffect(
-                    x: CGFloat(min(1, max(0, (value ?? 0) / 100))),
-                    y: 1,
-                    anchor: .leading
-                )
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule().fill(warning ? Color.orange : Color.accentColor)
+                        .frame(width: geometry.size.width * CGFloat(min(
+                            1,
+                            max(0, (value ?? 0) / 100)
+                        )))
+                }
+            }
+            .frame(width: 66, height: 3.5)
         }
         .frame(width: 74, alignment: .leading)
     }

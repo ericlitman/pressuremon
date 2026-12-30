@@ -20,10 +20,10 @@ test "keeps twelve history samples" {
     assert h[11] == 12.0
 }
 
-test "stale state and age" {
-    assert is_stale("offline", 1000, 1000)
-    assert is_stale("reachable", 399, 1000)
-    assert !is_stale("reachable", 400, 1000)
+test "per-node state passes through" {
+    assert host_status("reachable") == "reachable"
+    assert host_status("stale") == "stale"
+    assert host_status("offline") == "offline"
 }
 
 test "split labels" {
@@ -38,11 +38,33 @@ test "chart values" {
  assert (chart_value(chart.clone(), "SoC avg", "mg") ?? 0.0f64) == 61.8
 }
 
-test "maps apple hardware families" {
- let studio = form_factor("Mac14,14 / Apple M2 Max", "studio")
- assert studio.0 == "macStudio"
- let mini = form_factor("Mac17,16 / Apple M5 Pro", "mini")
- assert mini.0 == "macMini"
- let pro = form_factor("Mac15,8 / Apple M3 Max", "pro")
- assert pro.0 == "macBookPro"
+test "maps operating systems to form factors" {
+ let mac = form_factor("macOS")
+ let linux = form_factor("linux")
+ assert mac == "mac"
+ assert linux == "linux"
+}
+
+test "optional cpu and alert filtering" {
+ let empty = std.json.decode_value_bytes(b"{}", 128)?
+ assert chart_sum_optional(empty.clone(), ["user", "system"], "mg") is .None
+ let alerts = std.json.decode_value_bytes(b"{\"nodes\":[{\"mg\":\"mg\"}],\"alert_instances\":[{\"ni\":0,\"nm\":\"noise\",\"ch\":\"CoreSimulator\",\"ch_n\":\"\",\"sum\":\"noise\",\"st\":\"WARNING\"},{\"ni\":0,\"nm\":\"real\",\"ch\":\"disk.space./\",\"ch_n\":\"disk.space./\",\"sum\":\"Root disk\",\"st\":\"CRITICAL\"}]}", 256)?
+ let found = alerts_for(alerts, "mg")
+ assert found.len() == 1
+ assert found[0].0 == "real"
+ assert found[0].1 == "CRITICAL"
+}
+
+test "power dimension precedence" {
+ let chart = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"System Total,mg\",\"SoC,mg\",\"SoC Total,mg\"],\"data\":[[1,[42,0,0],[30,0,0],[25,0,0]]]}", 256)?
+ assert (mac_power_value(chart, "mg") ?? 0.0) == 42.0
+ let soc = std.json.decode_value_bytes(b"{\"labels\":[\"time\",\"SoC,mg\",\"SoC Total,mg\"],\"data\":[[1,[30,0,0],[25,0,0]]]}", 256)?
+ assert (mac_power_value(soc, "mg") ?? 0.0) == 30.0
+}
+
+test "extracts apple product codes" {
+ assert product_code("Mac13.2 / Apple M1 Ultra") == "Mac13,2"
+ assert product_code("Mac mini (Mac17,16)") == "Mac17,16"
+ assert product_code("Mac mini (Macmini9,1)") == "Macmini9,1"
+ assert product_code("Mac15,8") == "Mac15,8"
 }

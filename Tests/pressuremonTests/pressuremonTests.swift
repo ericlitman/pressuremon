@@ -3,65 +3,52 @@ import Foundation
 import Testing
 
 struct PressuremonTests {
-    @Test func bridgeTransformsLiveShapedFleetEnvelope() throws {
-        let fixture =
-            try Data(
-                contentsOf: URL(
-                    fileURLWithPath:
-                    "/Users/ericlitman/.cache/agent-scratch/PMON-1/live-netdata-schemas.json"
-                )
-            )
-        let source = try #require(try JSONSerialization.jsonObject(with: fixture) as? [String: Any])
-        let keys = [
-            "cpu",
-            "load",
-            "ram",
-            "swap",
-            "disk",
-            "mac_temp",
-            "mac_power",
-            "mac_thermal",
-            "linux_temp",
-            "linux_power",
-        ]
-        let sourceKeys = [
-            "cpu",
-            "load",
-            "ram",
-            "swap",
-            "disk",
-            "mac_temp",
-            "mac_power",
-            "mac_therm",
-            "linux_temp",
-            "linux_power",
-        ]
-        var envelope: [String: Any] = [
-            "nodes_json": source["nodes"] as Any,
-            "now_epoch": Date().timeIntervalSince1970,
-            "prior_history": [:] as [String: [Double]],
-            "tailscale_peers": [[
-                "host_name": "pro14",
-                "dns_name": "pro14.tailnet",
-                "ip": "100.64.0.1",
-            ]],
-        ]
-        for (key, sourceKey) in zip(keys, sourceKeys) {
-            envelope["\(key)_json"] = source[sourceKey] as Any
-        }
-        let output = try BloodCoreBridge()
-            .ingestFleet(JSONSerialization.data(withJSONObject: envelope))
-        let object = try #require(try JSONSerialization.jsonObject(with: output) as? [String: Any])
+    private func fixture() throws -> Data {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/fleet-envelope.json")
+        return try Data(contentsOf: url)
+    }
 
-        let hosts = try #require(object["hosts"] as? [[String: Any]])
-        #expect(hosts.count >= 2)
-        let mac = try #require(hosts.first(where: {
-            (($0["sensors"] as? [String: Any])?["temperatureC"] as? Double) ?? 0 > 0
-        }))
-        #expect(mac["formFactor"] is String)
-        #expect(((mac["sensors"] as? [String: Any])?["temperatureC"] as? Double) ?? 0 > 0)
-        #expect(((mac["sensors"] as? [String: Any])?["powerW"] as? Double) ?? 0 > 0)
-        #expect(((mac["cpu"] as? [String: Any])?["percent"] as? Double) ?? 0 >= 0)
+    private func snapshot() throws -> FleetSnapshot {
+        let output = try #require(
+            try JSONSerialization
+                .jsonObject(with: BloodCoreBridge().ingestFleet(fixture())) as? [String: Any]
+        )
+        let hosts = try JSONDecoder().decode(
+            [HostTelemetry].self,
+            from: JSONSerialization.data(withJSONObject: output["hosts"]!)
+        )
+        let history = try JSONDecoder().decode(
+            [String: [Double]].self,
+            from: JSONSerialization.data(withJSONObject: output["history"]!)
+        )
+        return FleetSnapshot(hosts: hosts, history: history)
+    }
+
+    @Test func fixtureCoversAlertsOptionalCPUStaleAndSensors() throws {
+        let snapshot = try snapshot()
+        let studio = try #require(snapshot.hosts.first { $0.id == "mac-mg" })
+        #expect(studio.hardware.productCode == "Mac14,14")
+        #expect(studio.sensors.temperatureC == 55.5)
+        #expect(studio.sensors.maxTemperatureC == 71.2)
+        #expect(studio.sensors.powerW == 42.0)
+        #expect(studio.sensors.thermalPressure == "Nominal")
+        #expect(studio.alerts.count == 1)
+        #expect(studio.alerts.first?.summary == "Root disk above threshold")
+
+        let missingCPU = try #require(snapshot.hosts.first { $0.id == "nocpu-mg" })
+        #expect(missingCPU.cpu.percent == nil)
+        #expect(snapshot.history["nocpu-mg"] == [20.0])
+
+        let stale = try #require(snapshot.hosts.first { $0.id == "stale-mg" })
+        #expect(stale.status == .stale)
+        #expect(stale.status != .offline)
+
+        let server = try #require(snapshot.hosts.first { $0.id == "linux-mg" })
+        #expect(server.operatingSystem == .linux)
+        #expect(server.sensors.temperatureC == 48.0)
+        #expect(server.sensors.powerW == 65.0)
     }
 
     @Test func drilldownAndDiscoveryUseNormalizedTransforms() throws {
@@ -78,14 +65,12 @@ struct PressuremonTests {
             "data": [[100, [4, 0, 0], [512, 0, 0], [3600, 0, 0]]],
         ]
         let input: [String: Any] = [
-            "mg": "mg",
-            "sparkline_json": sparkline,
-            "app_cpu_json": process,
-            "app_mem_json": process,
-            "app_uptime_json": process,
+            "mg": "mg", "sparkline_json": sparkline, "app_cpu_json": process,
+            "app_mem_json": process, "app_uptime_json": process,
         ]
-        let drilldown = try BloodCoreBridge()
-            .parseDrilldown(JSONSerialization.data(withJSONObject: input))
+        let drilldown = try BloodCoreBridge().parseDrilldown(
+            JSONSerialization.data(withJSONObject: input)
+        )
         let result = try #require(try JSONSerialization
             .jsonObject(with: drilldown) as? [String: Any])
         #expect((result["sparkline"] as? [Double]) == [10, 30])
@@ -115,41 +100,18 @@ struct PressuremonTests {
     }
 
     @Test func malformedAndSmallBufferContracts() throws {
-        let malformed = Data(#"{"#.utf8)
-        #expect(throws: BloodCoreError.self) { try BloodCoreBridge().ingestFleet(malformed) }
+        #expect(throws: BloodCoreError.self) { try BloodCoreBridge().ingestFleet(Data(#"{"#.utf8)) }
         let input = Data(#"[]"#.utf8)
-        let output = try BloodCoreBridge().rankDiscovery(input)
-        #expect(output == input)
+        #expect(try BloodCoreBridge().rankDiscovery(input) == input)
     }
 
-    @Test func runtimeFormattingAndDeepLinks() throws {
-        #expect(ProcessInfo.formatRuntime(3) == "3s")
-        #expect(ProcessInfo.formatRuntime(1140) == "19m")
-        #expect(ProcessInfo.formatRuntime(118_920) == "1d 9h")
+    @Test func deepLinksAndUnavailableSensors() throws {
         let base = try #require(URL(string: "http://x11.tailnet:19999"))
         #expect(DeepLinks.netdata(base: base, node: "studio 1")?.fragment == "host=studio%201")
         #expect(DeepLinks.ssh(host: "100.64.0.1")?.absoluteString == "ssh://100.64.0.1")
         #expect(DeepLinks.vnc(host: "fd7a:115c:a1e0::1")?
             .absoluteString == "vnc://[fd7a:115c:a1e0::1]")
-    }
-
-    @Test func modelsPreserveUnavailableSensors() {
         let host = HostTelemetry(id: "bee", sensors: Sensors())
         #expect(host.sensors.temperatureC == nil)
-        #expect(host.sensors.swapGB == nil)
-    }
-}
-
-extension PressuremonTests {
-    @Test func liveNetdataFleetAndDrilldown() async throws {
-        let client = NetdataClient(timeout: .seconds(2))
-        let parent = try #require(URL(string: "http://127.0.0.1:19999/"))
-        let snapshot = try await client.fetchFleet(parent: parent, now: .now)
-        #expect(snapshot.hosts.count == 11)
-        let populated = try #require(snapshot.hosts.first(where: { ($0.cpu.percent ?? 0) > 0 }))
-        #expect(populated.memory.totalGB ?? 0 > 0)
-        #expect(populated.disk.totalGB ?? 0 > 0)
-        let detail = try await client.fetchDrilldown(parent: parent, host: populated)
-        #expect(detail.sparkline.values.count >= 2)
     }
 }

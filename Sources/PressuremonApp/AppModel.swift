@@ -9,6 +9,9 @@ final class AppModel: ObservableObject {
     @Published var expandedID: String?
     @Published var loadingIDs: Set<String> = []
     @Published var isRefreshing = false
+    @Published var lastError: String?
+    @Published var lastUpdated: Date?
+    @Published var hiddenHostIDs: Set<String> = PreferencesStore().hiddenHostIDs
     @Published var onboarding = !PreferencesStore().onboardingComplete
     @Published var setupState = OnboardingState()
     private let preferences = PreferencesStore()
@@ -24,13 +27,23 @@ final class AppModel: ObservableObject {
             setupState.phase = .discovering
             let candidates = await discovery.discover()
             setupState.candidates = candidates
-            setupState.includedHostIDs = Set(candidates.flatMap(\.hosts))
             setupState.phase = candidates.isEmpty ? .manual : .ready
             return
         }
         guard let parent = preferences.selectedParentURL else { return }
-        snapshot = await (try? client.fetchFleet(parent: parent, priorHistory: snapshot.history)) ??
-            snapshot
+        do {
+            let peers = await discovery.tailscalePeers()
+            let updated = try await client.fetchFleet(
+                parent: parent,
+                priorHistory: snapshot.history,
+                tailscalePeers: peers
+            )
+            snapshot = updated
+            lastUpdated = updated.collectedAt
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     func startMonitoring(_ candidate: DiscoveryCandidate) {
@@ -65,8 +78,11 @@ final class AppModel: ObservableObject {
     }
 
     func connectManual() {
-        guard let url = URL(string: setupState.manualURL
-            .trimmingCharacters(in: .whitespacesAndNewlines))
+        let input = setupState.manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = input.contains("://") ? input :
+            ((input.hasSuffix(":19998") || input.hasSuffix(":443")) ? "https://" : "http://") +
+            input
+        guard let url = URL(string: normalized)
         else {
             setupState.manualError = "Enter a valid Netdata URL."
             return
@@ -79,6 +95,15 @@ final class AppModel: ObservableObject {
                 setupState.manualError = "Netdata could not be reached at this address."
             }
         }
+    }
+
+    func setHostIncluded(_ host: String, _ included: Bool) {
+        if included {
+            hiddenHostIDs.remove(host)
+        } else {
+            hiddenHostIDs.insert(host)
+        }
+        preferences.hiddenHostIDs = hiddenHostIDs
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

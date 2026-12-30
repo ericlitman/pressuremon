@@ -29,6 +29,18 @@ struct HostDrawerView: View {
             }
             .font(.caption)
             .padding(.vertical, 7)
+            if !host.alerts.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Alerts").font(.caption.weight(.semibold))
+                    ForEach(host.alerts) { alert in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(alert.status).font(.caption2.weight(.semibold))
+                                .foregroundStyle(alert.status == "CRITICAL" ? .red : .orange)
+                            Text(alert.summary).font(.caption2).lineLimit(2)
+                        }
+                    }
+                }
+            }
             Divider().opacity(0.35)
             HStack {
                 Text("Top processes").font(.caption.weight(.semibold))
@@ -73,8 +85,13 @@ struct HostDrawerView: View {
                 }
             }
         }
-        .padding(.horizontal, 48).padding(.vertical, 12)
-        .background(.black.opacity(0.08))
+        .padding(.horizontal, 12).padding(.vertical, 12)
+        .background {
+            RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(0.04))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.08))
+        }
     }
 
     private var sortedProcesses: [PressuremonKit.ProcessInfo] {

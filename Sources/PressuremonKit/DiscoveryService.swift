@@ -5,7 +5,7 @@ public actor DiscoveryService {
     private let bridge: BloodCoreBridge
     private var running = false
     public init(
-        client: NetdataClient = .init(timeout: .milliseconds(2500)),
+        client: NetdataClient = .init(),
         bridge: BloodCoreBridge = .init()
     ) {
         self.client = client
@@ -17,10 +17,13 @@ public actor DiscoveryService {
         running = true
         defer { running = false }
         let peers = readTailscalePeers()
-        let urls = ([URL(string: "http://127.0.0.1:19999")] + peers.flatMap { peer in
-            [peer.dnsName, peer.ipAddress]
-                .compactMap { value in value.flatMap { URL(string: "http://\($0):19999") } }
-        }).compactMap(\.self)
+        let urls: [URL] = ([URL(string: "http://127.0.0.1:19999")!] + peers.filter(\.isOnline)
+            .flatMap { peer in
+                let host = peer.dnsName ?? peer.ipAddress
+                guard let host else { return [] as [URL] }
+                return [URL(string: "https://\(host):19998"), URL(string: "http://\(host):19999")]
+                    .compactMap(\.self)
+            }).compactMap(\.self)
         let candidates = await withTaskGroup(
             of: DiscoveryCandidate?.self,
             returning: [DiscoveryCandidate].self
@@ -63,6 +66,10 @@ public actor DiscoveryService {
         }
     }
 
+    public func tailscalePeers() -> [TailscalePeer] {
+        readTailscalePeers()
+    }
+
     private func readTailscalePeers() -> [TailscalePeer] {
         let paths = [
             "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -80,12 +87,11 @@ public actor DiscoveryService {
         process.standardOutput = pipe
         do {
             try process.run()
-            process.waitUntilExit()
         } catch { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         guard process.terminationStatus == 0,
-              let object = try? JSONSerialization
-              .jsonObject(with: pipe.fileHandleForReading
-                  .readDataToEndOfFile()) as? [String: Any]
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [] }
         var peers: [TailscalePeer] = []
         if let selfPeer = object["Self"] as? [String: Any] {
@@ -104,6 +110,7 @@ public actor DiscoveryService {
         let dns = (value["DNSName"] as? String)?
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
         let ips = value["TailscaleIPs"] as? [String] ?? []
-        return [TailscalePeer(hostName: host, dnsName: dns, ipAddress: ips.first)]
+        let online = value["Online"] as? Bool ?? true
+        return [TailscalePeer(hostName: host, dnsName: dns, ipAddress: ips.first, isOnline: online)]
     }
 }

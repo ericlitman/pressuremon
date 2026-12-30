@@ -4,10 +4,14 @@ public struct TailscalePeer: Codable, Sendable, Equatable {
     public var hostName: String
     public var dnsName: String?
     public var ipAddress: String?
-    public init(hostName: String, dnsName: String? = nil, ipAddress: String? = nil) {
+    public var isOnline: Bool
+    public init(hostName: String, dnsName: String? = nil, ipAddress: String? = nil,
+                isOnline: Bool = true)
+    {
         self.hostName = hostName
         self.dnsName = dnsName
         self.ipAddress = ipAddress
+        self.isOnline = isOnline
     }
 }
 
@@ -26,21 +30,19 @@ private struct FleetEnvelopeInput {
     var payloads: [String: Data]
     var priorHistory: [String: [Double]]
     var peers: [TailscalePeer]
+    var alerts: Data
     var now: Date
 }
 
 public struct NetdataClient: Sendable {
     public let session: URLSession
     public let bridge: BloodCoreBridge
-    public let timeout: Duration
     public init(
         session: URLSession = .shared,
-        bridge: BloodCoreBridge = .init(),
-        timeout: Duration = .seconds(8)
+        bridge: BloodCoreBridge = .init()
     ) {
         self.session = session
         self.bridge = bridge
-        self.timeout = timeout
     }
 
     public func fetchFleet(parent: URL, priorHistory: [String: [Double]] = [:],
@@ -59,6 +61,17 @@ public struct NetdataClient: Sendable {
             of: (String, Data?).self,
             returning: [String: Data].self
         ) { group in
+            group.addTask {
+                var components = URLComponents(
+                    url: parent.appending(path: "api/v2/alerts"),
+                    resolvingAgainstBaseURL: false
+                )!
+                components.queryItems = [
+                    URLQueryItem(name: "status", value: "raised"),
+                    URLQueryItem(name: "options", value: "instances"),
+                ]
+                return await ("alerts", try? get(components.url!))
+            }
             for context in contexts {
                 group.addTask {
                     let after = context.hasPrefix("macos.") || context
@@ -79,7 +92,8 @@ public struct NetdataClient: Sendable {
         }
         let envelope = try makeFleetEnvelope(FleetEnvelopeInput(
             parent: parent, nodes: nodesData, payloads: payloads,
-            priorHistory: priorHistory, peers: tailscalePeers, now: now
+            priorHistory: priorHistory, peers: tailscalePeers,
+            alerts: payloads["alerts"] ?? Data("{}".utf8), now: now
         ))
         let normalized = try bridge.ingestFleet(envelope)
         let decoded = try JSONDecoder().decode(IngestOutput.self, from: normalized)
@@ -87,9 +101,7 @@ public struct NetdataClient: Sendable {
         return FleetSnapshot(hosts: hosts, collectedAt: now, history: decoded.history)
     }
 
-    public func fetchDrilldown(parent: URL, host: HostTelemetry,
-                               now _: Date = .now) async throws -> HostTelemetry
-    {
+    public func fetchDrilldown(parent: URL, host: HostTelemetry) async throws -> HostTelemetry {
         let requests = await withTaskGroup(
             of: (String, Data?).self,
             returning: [String: Data].self
@@ -161,6 +173,7 @@ public struct NetdataClient: Sendable {
         let payloads = input.payloads
         let priorHistory = input.priorHistory
         let peers = input.peers
+        let alerts = input.alerts
         let now = input.now
         var object: [String: Any] = try [
             "parent_url": parent.absoluteString,
@@ -173,6 +186,7 @@ public struct NetdataClient: Sendable {
                 "ip": $0.ipAddress as Any,
             ] },
         ]
+        object["alerts_json"] = try jsonObject(alerts)
         let keys = [
             "cpu",
             "load",
@@ -205,8 +219,6 @@ public struct NetdataClient: Sendable {
 
     private func get(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url)
-        request.timeoutInterval = timeout.components
-            .seconds > 0 ? Double(timeout.components.seconds) : 8
         request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse, 200 ..< 300 ~= response.statusCode else {

@@ -30,10 +30,6 @@ pub fn ring_append(move history: Vec<f64>, value: f64) -> Vec<f64> {
     if output.len() > 12 { output.slice(1, output.len()) } else { output }
 }
 
-pub fn is_stale(state: str, newest: i64, now: i64) -> bool {
-    state != "reachable" || newest < now - 600
-}
-
 fn null_value() -> std.json.Value { .Null }
 fn string_value(value: str) -> std.json.Value { .Str { value: value.clone() } }
 fn number_value(value: f64) -> std.json.Value {
@@ -130,24 +126,30 @@ fn chart_value(chart: std.json.Value, dimension: str, mg: str) -> Option<f64> {
     .None
 }
 
-fn chart_sum(chart: std.json.Value, dimensions: Vec<str>, mg: str) -> f64 {
+fn chart_sum_optional(chart: std.json.Value, dimensions: Vec<str>, mg: str) -> Option<f64> {
     let total = 0.0
+    let found = false
     for dimension in dimensions {
-        total += chart_value(chart.clone(), dimension, mg) ?? 0.0
-    }
-    total
-}
-
-fn newest_timestamp(chart: std.json.Value) -> i64 {
-    let newest = 0i64
-    let rows = chart_rows(chart)
-    for i in 0..list_len(rows.clone()) {
-        if value_num(list_at(list_at(rows.clone(), i), 0)) is .Some(value) {
-            let timestamp = value.to_i64()
-            if timestamp > newest { newest = timestamp }
+        if chart_value(chart.clone(), dimension, mg) is .Some(value) {
+            total += value
+            found = true
         }
     }
-    newest
+    if found { .Some(total) } else { .None }
+}
+
+fn chart_sum(chart: std.json.Value, dimensions: Vec<str>, mg: str) -> f64 {
+    chart_sum_optional(chart, dimensions, mg) ?? 0.0
+}
+
+fn mac_power_value(chart: std.json.Value, mg: str) -> Option<f64> {
+    match chart_value(chart.clone(), "System Total", mg) {
+        .Some(value) => .Some(value),
+        .None => match chart_value(chart.clone(), "SoC", mg) {
+            .Some(value) => .Some(value),
+            .None => chart_value(chart, "SoC Total", mg),
+        },
+    }
 }
 
 fn labels_of(node: std.json.Value) -> std.json.Value { object_field(node, "labels") }
@@ -155,18 +157,25 @@ fn label_of(node: std.json.Value, key: str) -> str {
     value_str(object_field(labels_of(node), key)) ?? ""
 }
 
-fn form_factor(product: str, name: str) -> (str, str) {
-    let source = std.text.replace(if product.is_empty() { name } else { product }, ".", ",")
-    if source.contains("MacBookPro") || source.contains("Mac14,5") || source.contains("Mac14,6") || source.contains("Mac14,7") || source.contains("Mac14,8") || source.contains("Mac14,9") || source.contains("Mac14,10") || source.contains("Mac15,") || source.contains("Mac16,") && source != "Mac16,9" && source != "Mac16,10" && source != "Mac16,11" {
-        ("macBookPro", "MacBook Pro")
-    } else if source.contains("MacStudio") || source.contains("Mac13,1") || source.contains("Mac13,2") || source.contains("Mac14,13") || source.contains("Mac14,14") || source.contains("Mac15,14") || source.contains("Mac16,9") {
-        ("macStudio", "Mac Studio")
-    } else if source.contains("Macmini") || source.contains("Mac mini") || source.contains("Mac14,3") || source.contains("Mac14,12") || source.contains("Mac16,10") || source.contains("Mac16,11") || source.contains("Mac17,") {
-        ("macMini", "Mac mini")
+fn form_factor(os: str) -> str {
+    if os == "macOS" { "mac" } else { "linux" }
+}
+fn product_code(product: str) -> str {
+    let normalized = std.text.replace(product, ".", ",")
+    let base = try {
+        let pair = std.text.rsplit_once(normalized.clone(), " / ")?
+        pair.before.clone()
+    } catch { std.NotFound {} => normalized }
+    if base.ends_with(")") {
+        try {
+            let pair = std.text.rsplit_once(base.clone(), "(")?
+            pair.after[0..pair.after.len() - 1].clone()
+        } catch { std.NotFound {} => base }
     } else {
-        ("miniPC", "Mini PC")
+        base
     }
 }
+
 
 fn os_details(node: std.json.Value) -> (str, str) {
     let os_id = std.text.lower(value_str(object_field(object_field(node.clone(), "os"), "id")) ?? label_of(node.clone(), "_os_name"))
@@ -217,8 +226,9 @@ struct HostWork {
     cores: i64
     total_gb: Option<f64>
     status: str
-    cpu: f64
-    load: f64
+    product_code: str
+    cpu: Option<f64>
+    load: Option<f64>
     memory_percent: Option<f64>
     memory_used: Option<f64>
     memory_total: Option<f64>
@@ -235,21 +245,49 @@ struct HostWork {
     dns: Option<str>
     ip: Option<str>
     history: Vec<f64>
+    alerts: Vec<(str, str, str, str)>
 }
 
-fn host_status(state: str, newest: i64, now: i64) -> str {
-    if state == "reachable" && newest >= now - 600 { "reachable" }
-    else if state == "reachable" { "stale" }
+fn host_status(state: str) -> str {
+    if state == "reachable" { "reachable" }
+    else if state == "stale" { "stale" }
     else { "offline" }
 }
 
-fn process_node(node: std.json.Value, input: std.json.Value, prior: std.json.Value, peers: std.json.Value, now: i64) -> HostWork {
+fn alert_noise(alert: std.json.Value) -> bool {
+    let text = value_str(object_field(alert.clone(), "ch")) ?? ""
+    text.push(" "); text.push(value_str(object_field(alert.clone(), "ch_n")) ?? "")
+    text.push(" "); text.push(value_str(object_field(alert, "sum")) ?? "")
+    let text = std.text.lower(text)
+    text.contains("coresimulator") || text.contains("cryptexd") || text.contains("devicefs")
+}
+
+fn alerts_for(alerts: std.json.Value, mg: str) -> Vec<(str, str, str, str)> {
+    let output: Vec<(str, str, str, str)> = []
+    let nodes = object_field(alerts.clone(), "nodes")
+    let instances = object_field(alerts, "alert_instances")
+    for i in 0..list_len(instances.clone()) {
+        let alert = list_at(instances.clone(), i)
+        let status = std.text.upper(value_str(object_field(alert.clone(), "st")) ?? "")
+        if (status == "WARNING" || status == "CRITICAL") && !alert_noise(alert.clone()) {
+            let node_index = value_num(object_field(alert.clone(), "ni")) ?? -1.0
+            let mapped_mg = value_str(object_field(list_at(nodes.clone(), node_index.to_u64()), "mg")) ?? ""
+            if mapped_mg == mg {
+                output.push((value_str(object_field(alert.clone(), "nm")) ?? "", status, value_str(object_field(alert.clone(), "sum")) ?? "", value_str(object_field(alert, "ch")) ?? ""))
+            }
+        }
+    }
+    output
+}
+
+fn process_node(node: std.json.Value, input: std.json.Value, prior: std.json.Value, peers: std.json.Value, alerts_json: std.json.Value) -> HostWork {
     let mg = value_str(object_field(node.clone(), "mg")) ?? ""
     let name = value_str(object_field(node.clone(), "nm")) ?? label_of(node.clone(), "_hostname")
     let state = value_str(object_field(node.clone(), "state")) ?? "offline"
     let (os, os_display) = os_details(node.clone())
-    let product = label_of(node.clone(), "_hw_product_name")
-    let (factor, display_model) = form_factor(product, name)
+    let product_code = product_code(label_of(node.clone(), "_hw_product_name"))
+    let factor = form_factor(os.clone())
+    let display_model = ""
     let chip = label_of(node.clone(), "_system_cpu_model")
     let cores = try { std.num.parse_i64(label_of(node.clone(), "_system_cores"))? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
     let total_bytes = try { std.num.parse_f64(label_of(node.clone(), "_system_ram_total"))? } catch { std.Malformed { .. } => 0.0 }
@@ -264,8 +302,8 @@ fn process_node(node: std.json.Value, input: std.json.Value, prior: std.json.Val
     let therm_chart = object_field(input.clone(), "mac_thermal_json")
     let linux_temp_chart = object_field(input.clone(), "linux_temp_json")
     let linux_power_chart = object_field(input, "linux_power_json")
-    let cpu = std.f64.clamp(chart_sum(cpu_chart, ["user", "system", "nice", "softirq", "irq", "iowait", "steal"], mg), 0.0, 100.0)
-    let load = chart_value(load_chart, "load1", mg) ?? 0.0
+    let cpu: Option<f64> = chart_sum_optional(cpu_chart, ["user", "system", "nice", "softirq", "irq", "iowait", "steal"], mg).map { move value => std.f64.clamp(value, 0.0, 100.0) }
+    let load = chart_value(load_chart, "load1", mg)
     let active = chart_value(ram_chart.clone(), "active", mg) ?? 0.0
     let wired = chart_value(ram_chart.clone(), "wired", mg) ?? 0.0
     let compressor = chart_value(ram_chart.clone(), "compressor", mg) ?? 0.0
@@ -284,19 +322,16 @@ fn process_node(node: std.json.Value, input: std.json.Value, prior: std.json.Val
     let disk_free: Option<f64> = if disk_avail > 0.0 { .Some(disk_avail) } else { .None }
     let temperature: Option<f64> = if os == "macOS" { chart_value(temp_chart.clone(), "SoC avg", mg) } else { chart_value(linux_temp_chart.clone(), "input", mg) }
     let max_temperature: Option<f64> = if os == "macOS" { chart_value(temp_chart, "SoC max", mg) } else { .None }
-    let power: Option<f64> = if os == "macOS" { chart_value(power_chart.clone(), "SoC Total", mg) } else { match chart_value(linux_power_chart.clone(), "input", mg) { .Some(value) => .Some(value), .None => chart_value(linux_power_chart, "average", mg) } }
+    let power: Option<f64> = if os == "macOS" { mac_power_value(power_chart, mg) } else { match chart_value(linux_power_chart.clone(), "input", mg) { .Some(value) => .Some(value), .None => chart_value(linux_power_chart, "average", mg) } }
     let cpu_power = chart_value(object_field(input.clone(), "mac_power_json"), "CPU", mg)
     let gpu_power = chart_value(object_field(input, "mac_power_json"), "GPU", mg)
     let thermal_value: Option<f64> = chart_value(therm_chart, "Pressure", mg)
     let thermal: Option<str> = thermal_value.map { move value => if value < 0.5 { "Nominal" } else if value < 1.5 { "Fair" } else if value < 2.5 { "Serious" } else { "Critical" } }
     let swap_value: Option<f64> = chart_value(swap_chart, "used", mg)
-    let newest = newest_timestamp(cpu_chart.clone())
-    let newest = std.num.max(newest, newest_timestamp(load_chart.clone()))
-    let newest = std.num.max(newest, newest_timestamp(ram_chart.clone()))
-    let newest = std.num.max(newest, newest_timestamp(swap_chart.clone()))
-    let newest = std.num.max(newest, newest_timestamp(disk_chart.clone()))
     let (dns, ip) = peer_for(peers, name)
-    HostWork { mg, name: name.clone(), display: name, os, os_display, factor, model: display_model, chip, cores, total_gb: memory_total, status: host_status(state, newest, now), cpu, load, memory_percent, memory_used, memory_total, disk_percent, disk_free, disk_total: if disk_total > 0.0 { .Some(disk_total) } else { .None }, temperature, max_temperature, power, cpu_power, gpu_power, thermal, swap: swap_value.map { move value => value / 1024.0 }, dns, ip, history: ring_append(history_for(prior, mg), cpu) }
+    let prior_samples = history_for(prior, mg)
+    let history = match cpu { .Some(value) => ring_append(prior_samples, value), .None => prior_samples }
+    HostWork { mg: mg.clone(), name: name.clone(), display: name, os, os_display, factor, product_code, model: display_model, chip, cores, total_gb: memory_total, status: host_status(state), cpu, load, memory_percent, memory_used, memory_total, disk_percent, disk_free, disk_total: if disk_total > 0.0 { .Some(disk_total) } else { .None }, temperature, max_temperature, power, cpu_power, gpu_power, thermal, swap: swap_value.map { move value => value / 1024.0 }, dns, ip, history, alerts: alerts_for(alerts_json, mg) }
 }
 
 fn push_optional(mut object: std.json.ObjectBuilder, key: str, value: Option<f64>) {
@@ -309,6 +344,7 @@ fn push_optional_str(mut object: std.json.ObjectBuilder, key: str, value: Option
 fn host_json(host: HostWork) -> std.json.Value {
     let hardware = std.json.object()
     hardware.push("model", string_value(host.model))
+    hardware.push("productCode", string_value(host.product_code))
     hardware.push("chip", string_value(host.chip))
     hardware.push("cores", number_value(host.cores.to_f64()))
     push_optional(mut hardware, "totalMemoryGB", host.memory_total)
@@ -320,23 +356,23 @@ fn host_json(host: HostWork) -> std.json.Value {
     push_optional(mut sensors, "gpuPowerW", host.gpu_power)
     push_optional_str(mut sensors, "thermalPressure", host.thermal)
     push_optional(mut sensors, "swapGB", host.swap)
-    let cpu = std.json.object(); push_optional(mut cpu, "percent", .Some(host.cpu)); push_optional(mut cpu, "value", .Some(host.load)); cpu.push("unit", string_value("load"))
+    let cpu = std.json.object(); push_optional(mut cpu, "percent", host.cpu); push_optional(mut cpu, "value", host.load); cpu.push("unit", string_value("load"))
     let memory = std.json.object(); push_optional(mut memory, "percent", host.memory_percent); push_optional(mut memory, "usedGB", host.memory_used); push_optional(mut memory, "totalGB", host.memory_total)
     let disk = std.json.object(); push_optional(mut disk, "percentUsed", host.disk_percent); push_optional(mut disk, "freeGB", host.disk_free); push_optional(mut disk, "totalGB", host.disk_total)
     let sparkline = std.buf.new<std.json.Value>(); for value in host.history { sparkline.push(number_value(value)) }
+    let alerts = std.buf.new<std.json.Value>(); for alert in host.alerts { let item = std.json.object(); item.push("name", string_value(alert.0)); item.push("status", string_value(alert.1)); item.push("summary", string_value(alert.2)); item.push("chart", string_value(alert.3)); alerts.push(item.finish()) }
     let output = std.json.object()
-    output.push("id", string_value(host.mg)); output.push("nodeName", string_value(host.name)); output.push("displayName", string_value(host.display)); output.push("operatingSystem", string_value(host.os)); output.push("osDisplay", string_value(host.os_display)); output.push("formFactor", string_value(host.factor)); output.push("hardware", hardware.finish()); output.push("status", string_value(host.status)); output.push("cpu", cpu.finish()); output.push("memory", memory.finish()); output.push("disk", disk.finish()); output.push("sensors", sensors.finish()); let sparkline_object = std.json.object(); sparkline_object.push("values", .List { items: sparkline.clone() }); output.push("sparkline", sparkline_object.finish()); output.push("history", .List { items: sparkline }); output.push("processes", .List { items: std.buf.new<std.json.Value>() }); let links = std.json.object(); links.push("netdata", null_value()); links.push("ssh", null_value()); links.push("vnc", null_value()); output.push("links", links.finish()); output.push("tailscaleDNS", match host.dns { .Some(value) => string_value(value), .None => null_value() }); output.push("tailscaleIP", match host.ip { .Some(value) => string_value(value), .None => null_value() }); output.finish()
+    output.push("id", string_value(host.mg)); output.push("nodeName", string_value(host.name)); output.push("displayName", string_value(host.display)); output.push("operatingSystem", string_value(host.os)); output.push("osDisplay", string_value(host.os_display)); output.push("formFactor", string_value(host.factor)); output.push("hardware", hardware.finish()); output.push("status", string_value(host.status)); output.push("cpu", cpu.finish()); output.push("memory", memory.finish()); output.push("disk", disk.finish()); output.push("sensors", sensors.finish()); let sparkline_object = std.json.object(); sparkline_object.push("values", .List { items: sparkline.clone() }); output.push("sparkline", sparkline_object.finish()); output.push("history", .List { items: sparkline }); output.push("processes", .List { items: std.buf.new<std.json.Value>() }); let links = std.json.object(); links.push("netdata", null_value()); links.push("ssh", null_value()); links.push("vnc", null_value()); output.push("links", links.finish()); output.push("tailscaleDNS", match host.dns { .Some(value) => string_value(value), .None => null_value() }); output.push("tailscaleIP", match host.ip { .Some(value) => string_value(value), .None => null_value() }); output.push("alerts", .List { items: alerts }); output.finish()
 }
 
 fn pmon_ingest(input: std.json.Value) -> std.json.Value {
-    let now = value_num(object_field(input.clone(), "now_epoch")) ?? 0.0
-    let now_i = now.to_i64()
     let nodes = object_field(object_field(input.clone(), "nodes_json"), "nodes")
     let prior = object_field(input.clone(), "prior_history")
-    let peers = object_field(input, "tailscale_peers")
+    let peers = object_field(input.clone(), "tailscale_peers")
+    let alerts_json = object_field(input, "alerts_json")
     let hosts: Vec<HostWork> = []
     for i in 0..list_len(nodes.clone()) {
-        hosts.push(process_node(list_at(nodes.clone(), i), input.clone(), prior.clone(), peers.clone(), now_i))
+        hosts.push(process_node(list_at(nodes.clone(), i), input.clone(), prior.clone(), peers.clone(), alerts_json.clone()))
     }
     hosts.sort_by { a, b =>
         let ar: i64 = if a.status == "reachable" { 0 } else if a.status == "stale" { 1 } else { 2 }
