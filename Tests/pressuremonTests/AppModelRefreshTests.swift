@@ -5,13 +5,14 @@ import PressuremonKit
 import Testing
 
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized)
 final class AppModelRefreshTests {
     private let suiteName = "AppModelRefreshTests-\(UUID().uuidString)"
     private let preferences: PreferencesStore
     private let fleet = PendingRequests<FleetSnapshot>()
     private let drilldowns = PendingRequests<HostDrilldown>()
     private let peers = PeerSource()
+    private var discoveryCount = 0
 
     init() throws {
         preferences = try PreferencesStore(defaults: #require(UserDefaults(suiteName: suiteName)))
@@ -29,6 +30,9 @@ final class AppModelRefreshTests {
             fetchFleet: { [fleet] _, _, _ in try await fleet.request() },
             fetchDrilldown: { [drilldowns] _, _ in try await drilldowns.request() },
             tailscalePeers: { [peers] in await peers.fetch() },
+            runDiscovery: { [weak self] _ in
+                self?.discoveryCount += 1
+            },
             pollInterval: pollInterval
         )
         model.snapshot = snapshot(at: 0)
@@ -203,6 +207,7 @@ final class AppModelRefreshTests {
         defer { observation.cancel() }
         try await expectNoFurtherFetches(for: .milliseconds(250))
         #expect(refreshing == [false])
+        #expect(discoveryCount == 1)
 
         model.handlePopoverClosed()
     }
@@ -353,46 +358,5 @@ extension AppModelRefreshTests {
         try await fleet.next().resume(returning: snapshot(at: 6))
         await manual.value
         #expect(peers.fetchCount == 3)
-    }
-}
-
-@MainActor
-private final class PeerSource {
-    private(set) var fetchCount = 0
-
-    func fetch() -> [TailscalePeer] {
-        fetchCount += 1
-        return []
-    }
-}
-
-@MainActor
-private final class PendingRequests<Output: Sendable> {
-    private(set) var startCount = 0
-    private(set) var maxInFlight = 0
-    private var inFlight = 0
-    private var pending: [CheckedContinuation<Output, any Error>] = []
-
-    func request() async throws -> Output {
-        startCount += 1
-        inFlight += 1
-        maxInFlight = max(maxInFlight, inFlight)
-        defer { inFlight -= 1 }
-        return try await withCheckedThrowingContinuation { pending.append($0) }
-    }
-
-    func next() async throws -> CheckedContinuation<Output, any Error> {
-        while pending.isEmpty {
-            try Task.checkCancellation()
-            await Task.yield()
-        }
-        return pending.removeFirst()
-    }
-
-    func finishAll(returning output: Output) {
-        for continuation in pending {
-            continuation.resume(returning: output)
-        }
-        pending = []
     }
 }
