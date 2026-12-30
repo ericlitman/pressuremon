@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import PressuremonKit
 import SwiftUI
 
@@ -6,6 +7,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
+    private var sizeObserver: AnyCancellable?
     private let model = AppModel()
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -18,33 +20,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.action = #selector(togglePopover)
         popover = NSPopover()
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 548, height: 620)
+        popover.appearance = NSAppearance(named: .darkAqua)
         let controller = NSHostingController(rootView: RootView(model: model))
-        let containerController = NSViewController()
-        containerController.addChild(controller)
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView()
-            glassView.contentView = controller.view
-            containerController.view = glassView
-            popover.contentViewController = containerController
-        } else {
-            let visualEffect = NSVisualEffectView()
-            visualEffect.material = .popover
-            visualEffect.blendingMode = .behindWindow
-            visualEffect.state = .active
-            visualEffect.addSubview(controller.view)
-            controller.view.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                controller.view.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
-                controller.view.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
-                controller.view.topAnchor.constraint(equalTo: visualEffect.topAnchor),
-                controller.view.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
-            ])
-            containerController.view = visualEffect
-            popover.contentViewController = containerController
-        }
+        controller.sizingOptions = []
+        popover.contentViewController = controller
+        sizeObserver = model.$onboarding
+            .combineLatest(model.$setupState.map(\.phase))
+            .map { onboarding, phase in
+                onboarding ? Self.onboardingSize(for: phase) : NSSize(width: 580, height: 588)
+            }
+            .removeDuplicates()
+            .sink { [popover] size in
+                let available = NSScreen.main?.visibleFrame.height ?? size.height
+                popover?.contentSize = NSSize(
+                    width: size.width, height: min(size.height, available)
+                )
+            }
         model.setTimer()
         Task { await model.refresh() }
+    }
+
+    private static func onboardingSize(for phase: OnboardingState.Phase) -> NSSize {
+        switch phase {
+        case .discovering: NSSize(width: 468, height: 320)
+        case .ready: NSSize(width: 468, height: 576)
+        case .manual: NSSize(width: 468, height: 330)
+        }
     }
 
     @objc private func togglePopover() {
@@ -79,7 +80,9 @@ struct RootView: View {
                 PulseStripView(model: model)
             }
         }
-        .padding(16)
-        .frame(width: 548, height: 620)
+        .foregroundStyle(Theme.textPrimary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background((model.onboarding ? Theme.onboardingCanvas : Theme.canvas).ignoresSafeArea())
+        .preferredColorScheme(.dark)
     }
 }

@@ -46,7 +46,7 @@ public struct HostTelemetry: Codable, Sendable, Equatable, Identifiable {
     public var disk: DiskMetric
     public var sensors: Sensors
     public var sparkline: Sparkline
-    public var processes: [ProcessInfo]
+    public var processes: [HostProcess]
     public var links: DeepLinkSet
     public var tailscaleDNS: String?
     public var tailscaleIP: String?
@@ -58,7 +58,7 @@ public struct HostTelemetry: Codable, Sendable, Equatable, Identifiable {
                 status: HostStatus = .unknown, cpu: Metric = .init(),
                 memory: MemoryMetric = .init(), disk: DiskMetric = .init(),
                 sensors: Sensors = .init(), sparkline: Sparkline = .init(),
-                processes: [ProcessInfo] = [], links: DeepLinkSet = .init(),
+                processes: [HostProcess] = [], links: DeepLinkSet = .init(),
                 tailscaleDNS: String? = nil, tailscaleIP: String? = nil,
                 alerts: [HostAlert] = [])
     {
@@ -94,18 +94,37 @@ public struct HardwareInfo: Codable, Sendable, Equatable {
     public var chip: String?
     public var cores: Int?
     public var totalMemoryGB: Double?
+    public var sysVendor: String?
+    public var productName: String?
+    public var productType: String?
     public init(
         model: String? = nil,
         productCode: String? = nil,
         chip: String? = nil,
         cores: Int? = nil,
-        totalMemoryGB: Double? = nil
+        totalMemoryGB: Double? = nil,
+        sysVendor: String? = nil,
+        productName: String? = nil,
+        productType: String? = nil
     ) {
         self.model = model
         self.productCode = productCode
         self.chip = chip
         self.cores = cores
         self.totalMemoryGB = totalMemoryGB
+        self.sysVendor = sysVendor
+        self.productName = productName
+        self.productType = productType
+    }
+
+    public static func appleProductCode(from rawProductName: String) -> String {
+        let normalized = rawProductName.replacingOccurrences(of: ".", with: ",")
+        let suffix = normalized.range(of: " / ", options: .backwards)
+        let base = normalized[..<(suffix?.lowerBound ?? normalized.endIndex)]
+        guard base.hasSuffix(")"), let parenthesis = base.lastIndex(of: "(") else {
+            return String(base)
+        }
+        return String(base[base.index(after: parenthesis)...].dropLast())
     }
 }
 
@@ -164,7 +183,7 @@ public struct Sensors: Codable, Sendable, Equatable {
     }
 }
 
-public struct ProcessInfo: Codable, Sendable, Equatable, Identifiable {
+public struct HostProcess: Codable, Sendable, Equatable, Identifiable {
     public var id: String {
         name
     }
@@ -194,8 +213,8 @@ public struct Sparkline: Codable, Sendable, Equatable {
 
 public struct HostDrilldown: Codable, Sendable, Equatable {
     public var sparkline: Sparkline
-    public var processes: [ProcessInfo]
-    public init(sparkline: Sparkline = .init(), processes: [ProcessInfo] = []) {
+    public var processes: [HostProcess]
+    public init(sparkline: Sparkline = .init(), processes: [HostProcess] = []) {
         self.sparkline = sparkline
         self.processes = processes
     }
@@ -212,6 +231,23 @@ public struct DeepLinkSet: Codable, Sendable, Equatable {
     }
 }
 
+public struct DiscoveredHost: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var nodeName: String
+    public var status: HostStatus
+    public var operatingSystem: HostOS
+    public var hardware: HardwareInfo
+    public init(id: String, nodeName: String, status: HostStatus = .unknown,
+                operatingSystem: HostOS = .unknown, hardware: HardwareInfo = .init())
+    {
+        self.id = id
+        self.nodeName = nodeName
+        self.status = status
+        self.operatingSystem = operatingSystem
+        self.hardware = hardware
+    }
+}
+
 public struct DiscoveryCandidate: Codable, Sendable, Equatable, Identifiable {
     public var id: String {
         baseURL.absoluteString
@@ -222,15 +258,31 @@ public struct DiscoveryCandidate: Codable, Sendable, Equatable, Identifiable {
     public var reachableHostCount: Int
     public var isLocal: Bool
     public var hosts: [String]
+    public var discoveredHosts: [DiscoveredHost]
+    public var serverHost: DiscoveredHost?
+    public var displayTitle: String {
+        isLocal ? "Netdata on This Mac" : baseURL.host ?? baseURL.absoluteString
+    }
+
     public init(baseURL: URL, isParent: Bool = false, reachableHostCount: Int = 0,
-                isLocal: Bool = false, hosts: [String] = [])
+                isLocal: Bool = false, hosts: [String] = [],
+                discoveredHosts: [DiscoveredHost] = [], serverHost: DiscoveredHost? = nil)
     {
         self.baseURL = baseURL
         self.isParent = isParent
         self.reachableHostCount = reachableHostCount
         self.isLocal = isLocal
         self.hosts = hosts
+        self.discoveredHosts = discoveredHosts
+        self.serverHost = serverHost
     }
+}
+
+public enum ProbeStatus: Codable, Sendable, Equatable {
+    case probing
+    case found(Int)
+    case none
+    case unavailable
 }
 
 public struct OnboardingState: Codable, Sendable, Equatable {
@@ -240,6 +292,12 @@ public struct OnboardingState: Codable, Sendable, Equatable {
     public var launchAtLogin: Bool
     public var manualURL: String
     public var manualError: String?
+    public var localProbe = ProbeStatus.probing
+    public var tailscaleProbe = ProbeStatus.probing
+    public var discoveryFinished = false
+    public var selectedCandidateID: String?
+    public var manualProbedCandidate: DiscoveryCandidate?
+    public var isProbingManual = false
     public init(phase: Phase = .discovering, candidates: [DiscoveryCandidate] = [],
                 launchAtLogin: Bool = false,
                 manualURL: String = "", manualError: String? = nil)

@@ -12,40 +12,46 @@ public actor DiscoveryService {
     }
 
     public func discover() async throws -> [DiscoveryCandidate] {
-        let peers = readTailscalePeers()
-        let urls: [URL] = ([URL(string: "http://127.0.0.1:19999")!] + peers.filter(\.isOnline)
-            .flatMap { peer in
-                let host = peer.dnsName ?? peer.ipAddress
-                guard let host else { return [] as [URL] }
-                return [URL(string: "https://\(host):19998"), URL(string: "http://\(host):19999")]
-                    .compactMap(\.self)
-            }).compactMap(\.self)
-        let candidates = await withTaskGroup(
-            of: DiscoveryCandidate?.self,
-            returning: [DiscoveryCandidate].self
-        ) { group in
-            for url in Set(urls) {
+        async let local = probeLocal()
+        async let tailscale = probeTailscale()
+        return try await rank([local].compactMap(\.self) + tailscale.candidates)
+    }
+
+    public func probeLocal() async -> DiscoveryCandidate? {
+        await probe([URL(string: "http://127.0.0.1:19999")!]).first
+    }
+
+    public func probeTailscale() async -> TailscaleProbeResult {
+        guard let peers = readTailscalePeers() else {
+            return TailscaleProbeResult(candidates: [], isAvailable: false)
+        }
+        let urls = peers.filter(\.isOnline).flatMap { peer -> [URL] in
+            guard let host = peer.dnsName ?? peer.ipAddress else { return [] }
+            return ["https://\(host):19998", "http://\(host):19999"].compactMap(URL.init)
+        }
+        return await TailscaleProbeResult(candidates: probe(Set(urls)), isAvailable: true)
+    }
+
+    private func probe(_ urls: Set<URL>) async -> [DiscoveryCandidate] {
+        await withTaskGroup(of: DiscoveryCandidate?.self) { group in
+            for url in urls {
                 group.addTask {
                     guard let summary = try? await self.client.nodeSummary(at: url)
                     else { return nil }
-                    return DiscoveryCandidate(baseURL: url, isParent: summary.isParent,
-                                              reachableHostCount: summary.reachableHostCount,
-                                              isLocal: url.host == "127.0.0.1",
-                                              hosts: summary.hosts)
+                    return DiscoveryCandidate(baseURL: url, summary: summary)
                 }
             }
-            var result: [DiscoveryCandidate] = []
-            for await candidate in group {
-                if let candidate {
-                    result.append(candidate)
-                }
+            var candidates: [DiscoveryCandidate] = []
+            for await case let candidate? in group {
+                candidates.append(candidate)
             }
-            return result
+            return candidates
         }
-        return try rank(candidates)
     }
 
-    private func rank(_ candidates: [DiscoveryCandidate]) throws -> [DiscoveryCandidate] {
+    public nonisolated func rank(_ candidates: [DiscoveryCandidate]) throws
+        -> [DiscoveryCandidate]
+    {
         let data = try JSONSerialization.data(withJSONObject: candidates.map {
             ["base_url": $0.baseURL.absoluteString, "is_parent": $0.isParent,
              "reachable_host_count": $0.reachableHostCount, "is_local": $0.isLocal,
@@ -65,10 +71,10 @@ public actor DiscoveryService {
     }
 
     public func tailscalePeers() -> [TailscalePeer] {
-        readTailscalePeers()
+        readTailscalePeers() ?? []
     }
 
-    private func readTailscalePeers() -> [TailscalePeer] {
+    private func readTailscalePeers() -> [TailscalePeer]? {
         let paths = [
             "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
             "/opt/homebrew/bin/tailscale",
@@ -77,7 +83,7 @@ public actor DiscoveryService {
         ]
         guard let executable = paths.first(where: { FileManager.default.isExecutableFile(
             atPath: $0
-        ) }) else { return [] }
+        ) }) else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ["status", "--json"]
@@ -85,12 +91,12 @@ public actor DiscoveryService {
         process.standardOutput = pipe
         do {
             try process.run()
-        } catch { return [] }
+        } catch { return nil }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return [] }
+        else { return nil }
         var peers: [TailscalePeer] = []
         if let selfPeer = object["Self"] as? [String: Any] {
             peers.append(contentsOf: decodePeers(selfPeer))
@@ -124,6 +130,11 @@ public actor DiscoveryService {
             isOnline: online
         )]
     }
+}
+
+public struct TailscaleProbeResult: Sendable {
+    public var candidates: [DiscoveryCandidate]
+    public var isAvailable: Bool
 }
 
 private enum DiscoveryError: LocalizedError {

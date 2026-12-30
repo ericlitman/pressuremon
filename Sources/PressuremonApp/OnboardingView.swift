@@ -3,101 +3,356 @@ import SwiftUI
 
 struct OnboardingView: View {
     @ObservedObject var model: AppModel
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("Pressuremon")
-                    .font(.title2.weight(.semibold)); Spacer(); Button { model.closeOnboarding()
-                    } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
-            }
+        VStack(spacing: 0) {
+            header
             if let error = model.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.red)
+                    .font(.system(size: 11)).foregroundStyle(Theme.critical)
+                    .lineLimit(1).help(error)
+                    .padding(.horizontal, 18).padding(.bottom, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             switch model.setupState.phase {
             case .discovering:
-                VStack(alignment: .leading, spacing: 12) {
-                    ProgressView(); Text("Discovering Netdata parents…")
-                        .font(.headline); Text("Checking this Mac and reachable Tailscale peers")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                DiscoveringView(model: model)
             case .ready:
-                ready
+                if let candidate = model.selectedCandidate {
+                    FleetReadyView(model: model, candidate: candidate)
+                }
             case .manual:
-                manual
+                ManualConnectView(model: model)
             }
+        }
+        .font(.system(size: 13))
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            if model.setupState.phase == .manual {
+                Button { model.backFromManual() } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("Back")
+                Text("Connect Manually")
+            } else {
+                Text("Pressuremon")
+            }
+            Spacer()
+            Button { model.closeOnboarding() } label: { Image(systemName: "xmark") }
+                .accessibilityLabel("Close")
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 18)
+        .frame(height: 48)
+    }
+}
+
+private struct DiscoveringView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 14) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 38))
+                    .foregroundStyle(Theme.textSecondary)
+                    .symbolEffect(.variableColor.iterative, isActive: !isFinished)
+                Text(isFinished ? "No Netdata server found" : "Looking for your hosts")
+                    .font(.system(size: 15, weight: .semibold))
+            }
+            .frame(maxHeight: .infinity)
+            VStack(spacing: 0) {
+                probeRow("This Mac", symbol: "desktopcomputer", result: localResult)
+                Theme.hairline.frame(height: 1).padding(.leading, 60)
+                probeRow("Tailscale", symbol: "circle.grid.3x3.fill", result: tailscaleResult)
+            }
+            .onboardingCard()
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Connect Manually…") { model.setupState.phase = .manual }
+                    .buttonStyle(.bordered)
+                if isFinished {
+                    Button("Try Again") { Task { await model.refresh() } }
+                        .buttonStyle(.borderedProminent).tint(Theme.action)
+                }
+            }
+            .padding(12)
         }
     }
 
-    private var ready: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Your fleet is ready").font(.title3.weight(.semibold))
-            if let candidate = model.setupState.candidates.first {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Image(systemName: "server.rack"); Text(candidate.baseURL.absoluteString)
-                            .font(.callout.weight(.semibold)); Spacer(); Text(candidate
-                                .isParent ? "Parent" : "Agent")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+    private var isFinished: Bool {
+        model.setupState.discoveryFinished
+    }
+
+    private var localResult: String {
+        switch model.setupState.localProbe {
+        case .probing: "Checking…"
+        case let .found(count): count == 1 ? "1 host" : "\(count) hosts"
+        case .none, .unavailable: "Not running"
+        }
+    }
+
+    private var tailscaleResult: String {
+        switch model.setupState.tailscaleProbe {
+        case .probing: "Checking…"
+        case let .found(count): count == 1 ? "1 server" : "\(count) servers"
+        case .none: "No servers"
+        case .unavailable: "Not available"
+        }
+    }
+
+    private func probeRow(_ name: String, symbol: String, result: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 16)).foregroundStyle(Theme.textSecondary)
+                .frame(width: 40)
+            Text(name).fontWeight(.medium)
+            Spacer()
+            Text(result).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+        }
+        .padding(.leading, 10).padding(.trailing, 12)
+        .frame(height: 40)
+    }
+}
+
+private struct FleetReadyView: View {
+    @ObservedObject var model: AppModel
+    let candidate: DiscoveryCandidate
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                sourceMenu
+                Spacer()
+                Button("Select All") { model.selectAllHosts(for: candidate) }
+                    .disabled(includedCount == hosts.count)
+                Button("Select None") { model.selectNoHosts(for: candidate) }
+                    .disabled(includedCount == 0)
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 12))
+            .padding(.leading, 12).padding(.trailing, 18)
+            .frame(height: 32)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(hosts) { host in
+                        HostSelectionRow(host: host, isIncluded: isIncluded(host)) {
+                            model.setHostIncluded(host, !isIncluded(host))
+                        }
                     }
-                    Text("\(candidate.reachableHostCount) hosts discovered").font(.caption)
-                        .foregroundStyle(.secondary)
-                    hostSelection(for: candidate)
-                    Button("Start Monitoring") { model.startMonitoring(candidate) }
-                        .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
                 }
-                .padding(14).background(.quaternary.opacity(0.45))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .onboardingCard()
             }
-            Toggle(
-                "Launch at login",
-                isOn: Binding(
-                    get: { model.setupState.launchAtLogin },
-                    set: { model.setLaunchAtLogin($0) }
-                )
-            )
-            Button("Connect to another server…") { model.setupState.phase = .manual }
-                .buttonStyle(.link)
+            .scrollBounceBehavior(.basedOnSize)
+            bottomBar
         }
     }
 
-    private func hostSelection(for candidate: DiscoveryCandidate) -> some View {
-        let hosts = candidate.hosts.sorted()
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 5) {
-                ForEach(hosts, id: \.self) { host in
-                    Toggle(host, isOn: Binding(
-                        get: { !model.hiddenHostIDs.contains(host) },
-                        set: { model.setHostIncluded(host, $0) }
-                    ))
-                    .toggleStyle(.checkbox)
+    private var sourceMenu: some View {
+        Menu {
+            Picker("Netdata server", selection: $model.setupState.selectedCandidateID) {
+                ForEach(model.setupState.candidates) { candidate in
+                    Button {} label: {
+                        Text(candidate.displayTitle)
+                        Text(candidate.baseURL.absoluteString)
+                    }
+                    .tag(Optional(candidate.id))
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            Divider()
+            Button("Connect Manually…") { model.setupState.phase = .manual }
+        } label: {
+            Text(candidate.displayTitle).font(.system(size: 13, weight: .medium))
         }
-        .frame(maxHeight: 180)
+        .menuStyle(.button)
+        .fixedSize()
     }
 
-    private var manual: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Manual server").font(.title3.weight(.semibold))
-            TextField("http://host:19999", text: $model.setupState.manualURL)
-                .textFieldStyle(.roundedBorder)
-            if let error = model.setupState
-                .manualError
-            {
-                Text(error).font(.caption).foregroundStyle(.red)
+    private var bottomBar: some View {
+        HStack {
+            Toggle("Launch at login", isOn: Binding(
+                get: { model.setupState.launchAtLogin },
+                set: { model.setLaunchAtLogin($0) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .tint(Theme.textMuted)
+            .foregroundStyle(Theme.textSecondary)
+            Spacer()
+            Button(monitorTitle) {
+                model.startMonitoring(candidate)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.action)
+            .disabled(includedCount == 0)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 54)
+    }
+
+    private var hosts: [DiscoveredHost] {
+        candidate.discoveredHosts
+    }
+
+    private var includedCount: Int {
+        hosts.filter(isIncluded).count
+    }
+
+    private var monitorTitle: String {
+        switch includedCount {
+        case 0: "Monitor Hosts"
+        case 1: "Monitor 1 Host"
+        default: "Monitor \(includedCount) Hosts"
+        }
+    }
+
+    private func isIncluded(_ host: DiscoveredHost) -> Bool {
+        !model.isHidden(id: host.id, nodeName: host.nodeName)
+    }
+}
+
+private struct HostSelectionRow: View {
+    let host: DiscoveredHost
+    let isIncluded: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Group {
+                    HardwareSilhouetteView(host: host, size: CGSize(width: 40, height: 32))
+                        .saturation(isIncluded ? 1 : 0.3)
+                    Text(host.nodeName).fontWeight(.medium).lineLimit(1)
+                }
+                .opacity(isIncluded ? 1 : 0.42)
+                Spacer()
+                Text(HardwareIdentity(host).displayName)
+                    .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Image(systemName: isIncluded ? "checkmark.circle.fill" : "circle")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(
+                        isIncluded ? Theme.textPrimary : Theme.textMuted, .white.opacity(0.17)
+                    )
+                    .font(.system(size: 15))
+            }
+            .padding(.leading, 10).padding(.trailing, 12)
+            .frame(height: 38)
+            .background(isHovered ? Theme.hover : .clear)
+            .overlay(alignment: .bottom) {
+                Theme.hairline.frame(height: 1).padding(.leading, 60)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isIncluded ? .isSelected : [])
+    }
+}
+
+private struct ManualConnectView: View {
+    @ObservedObject var model: AppModel
+    @FocusState private var isAddressFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Text("Address").foregroundStyle(Theme.textSecondary)
+                TextField("studio2:19999", text: $model.setupState.manualURL)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .focused($isAddressFocused)
+                    .onSubmit(submit)
+                Button("Check") { model.probeManualServer() }
+                    .buttonStyle(.bordered)
+                    .disabled(state.manualURL.isEmpty || state.isProbingManual)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .onboardingCard()
+            answer
+            Spacer()
             HStack {
-                if !model.setupState.candidates.isEmpty {
-                    Button("Back") {
-                        model.cancelManualConnection(); model.setupState.phase = .ready
-                    }
-                    .buttonStyle(.link)
-                }
-                Spacer(); Button("Connect") { model.connectManual() }
-                    .buttonStyle(.borderedProminent)
+                Button("Back") { model.backFromManual() }.buttonStyle(.bordered)
+                Spacer()
+                Button("Connect") { model.connectManualCandidate() }
+                    .buttonStyle(.borderedProminent).tint(Theme.action)
+                    .disabled(state.manualProbedCandidate == nil)
             }
+            .padding(12)
         }
+        .onAppear { isAddressFocused = true }
+        .onChange(of: state.manualURL) { model.clearManualProbe() }
+    }
+
+    private var state: OnboardingState {
+        model.setupState
+    }
+
+    @ViewBuilder private var answer: some View {
+        if state.isProbingManual {
+            ProgressView().controlSize(.small).padding(.horizontal, 26)
+        } else if let error = state.manualError {
+            Label(error, systemImage: "exclamationmark.circle")
+                .font(.system(size: 12)).foregroundStyle(Theme.critical)
+                .padding(.horizontal, 26)
+        } else if let candidate = state.manualProbedCandidate {
+            ServerPreviewRow(candidate: candidate)
+        }
+    }
+
+    private func submit() {
+        if state.manualProbedCandidate == nil {
+            model.probeManualServer()
+        } else {
+            model.connectManualCandidate()
+        }
+    }
+}
+
+private struct ServerPreviewRow: View {
+    let candidate: DiscoveryCandidate
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let server = candidate.serverHost {
+                HardwareSilhouetteView(host: server, size: CGSize(width: 40, height: 32))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(server.nodeName).fontWeight(.medium)
+                    Text(HardwareIdentity(server).displayName)
+                        .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                }
+            } else {
+                HardwareSilhouetteView(
+                    operatingSystem: .unknown, hardware: .init(),
+                    fallbackName: candidate.displayTitle, size: CGSize(width: 40, height: 32)
+                )
+                Text(candidate.displayTitle).fontWeight(.medium)
+            }
+            Spacer()
+            Text(hostCount).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+            Image(systemName: "checkmark").foregroundStyle(Theme.success)
+        }
+        .lineLimit(1)
+        .padding(.leading, 10).padding(.trailing, 14)
+        .frame(height: 48)
+        .onboardingCard()
+    }
+
+    private var hostCount: String {
+        let count = candidate.discoveredHosts.count
+        return count == 1 ? "1 host" : "\(count) hosts"
+    }
+}
+
+private extension View {
+    func onboardingCard() -> some View {
+        background(.white.opacity(0.04))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 12)
     }
 }

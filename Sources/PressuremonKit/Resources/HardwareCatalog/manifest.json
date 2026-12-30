@@ -1,0 +1,22 @@
+[
+  {
+    "id": "beelink-ser10",
+    "displayName": "Beelink SER10",
+    "image": "beelink-ser10.png",
+    "match": {
+      "sysVendor": "AZW",
+      "productName": "SER",
+      "cpuContains": "Ryzen AI 9 HX 470"
+    }
+  },
+  {
+    "id": "minisforum-ai-x1",
+    "displayName": "MINISFORUM AI X1",
+    "image": "minisforum-ai-x1.png",
+    "match": {
+      "sysVendor": "Micro Computer",
+      "productName": "AI Series / F8BAC",
+      "cpuContains": "Ryzen AI 9 HX 370"
+    }
+  }
+]

@@ -1,0 +1,53 @@
+import SwiftUI
+
+enum Theme {
+    static let canvas = Color(hex: 0x131417)
+    static let surface = Color(hex: 0x18191D)
+    static let hover = Color(hex: 0x1F2128)
+    static let hairline = Color(hex: 0x272A32)
+    static let onboardingCanvas = Color(hex: 0x16171A)
+
+    static let textPrimary = Color(hex: 0xF2F3F5)
+    static let textSecondary = Color(hex: 0xA2A7B3)
+    static let textMuted = Color(hex: 0x7C8290)
+
+    static let bar = Color(hex: 0x8197AE)
+    static let warning = Color(hex: 0xF2B552)
+    static let critical = Color(hex: 0xFF6F66)
+    static let success = Color(hex: 0x4CC987)
+    static let action = Color(hex: 0x0B6FE4)
+}
+
+enum UtilizationTone {
+    case normal, warning, critical
+
+    init(percent: Double?) {
+        switch percent ?? 0 {
+        case 90...: self = .critical
+        case 80...: self = .warning
+        default: self = .normal
+        }
+    }
+
+    var textColor: Color {
+        switch self {
+        case .normal: Theme.textPrimary
+        case .warning: Theme.warning
+        case .critical: Theme.critical
+        }
+    }
+
+    var barColor: Color {
+        self == .normal ? Theme.bar : textColor
+    }
+}
+
+private extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double(hex >> 16 & 0xFF) / 255,
+            green: Double(hex >> 8 & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255
+        )
+    }
+}
