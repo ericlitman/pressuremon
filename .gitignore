@@ -1,4 +1,5 @@
 .DS_Store
+/Tools/apple-silicon-sensors/apple-silicon-sensors.plugin
 /.build
 /Packages
 xcuserdata/
