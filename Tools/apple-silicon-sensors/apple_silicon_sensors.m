@@ -171,7 +171,7 @@ static int preferred_sensor_name(const char *name) {
            strncmp(name, "GPU MTR Temp", 12) == 0;
 }
 
-static void read_temperature(double *average, double *maximum) {
+static int read_temperature(double *average, double *maximum) {
     *average = 0.0;
     *maximum = 0.0;
 
@@ -184,16 +184,13 @@ static void read_temperature(double *average, double *maximum) {
         if (system != NULL) {
             CFRelease(system);
         }
-        return;
+        return 0;
     }
 
     IOHIDEventSystemClientSetMatching(system, matching);
     CFArrayRef services = IOHIDEventSystemClientCopyServices(system);
     CFRelease(matching);
 
-    double all_sum = 0.0;
-    double all_maximum = 0.0;
-    size_t all_count = 0;
     double preferred_sum = 0.0;
     double preferred_maximum = 0.0;
     size_t preferred_count = 0;
@@ -204,7 +201,7 @@ static void read_temperature(double *average, double *maximum) {
             IOHIDServiceClientRef service = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(services,
                                                                                          index);
             double value = thermal_value(service);
-            if (value <= 0.0 || value > 125.0) {
+            if (!isfinite(value) || value <= 0.0) {
                 continue;
             }
 
@@ -213,12 +210,6 @@ static void read_temperature(double *average, double *maximum) {
             if (product != NULL) {
                 CFStringGetCString(product, name, sizeof(name), kCFStringEncodingUTF8);
                 CFRelease(product);
-            }
-
-            all_sum += value;
-            all_count++;
-            if (value > all_maximum) {
-                all_maximum = value;
             }
 
             if (preferred_sensor_name(name)) {
@@ -236,14 +227,11 @@ static void read_temperature(double *average, double *maximum) {
     if (preferred_count > 0) {
         *average = preferred_sum / (double)preferred_count;
         *maximum = preferred_maximum;
-    } else if (all_count > 0) {
-        *average = all_sum / (double)all_count;
-        *maximum = all_maximum;
     }
+    return preferred_count > 0;
 }
 
-static int energy_unit(const char *unit, double *joules_multiplier, int *is_power) {
-    *is_power = 0;
+static int energy_unit(const char *unit, double *joules_multiplier) {
     if (strcmp(unit, "nJ") == 0) {
         *joules_multiplier = 1e-9;
         return 1;
@@ -260,30 +248,6 @@ static int energy_unit(const char *unit, double *joules_multiplier, int *is_powe
         *joules_multiplier = 1.0;
         return 1;
     }
-    if (strcmp(unit, "nW") == 0) {
-        *joules_multiplier = 1e-9;
-        *is_power = 1;
-        return 1;
-    }
-    if (strcmp(unit, "uW") == 0 || strcmp(unit, "µW") == 0) {
-        *joules_multiplier = 1e-6;
-        *is_power = 1;
-        return 1;
-    }
-    if (strcmp(unit, "mW") == 0) {
-        *joules_multiplier = 1e-3;
-        *is_power = 1;
-        return 1;
-    }
-    if (strcmp(unit, "W") == 0) {
-        *joules_multiplier = 1.0;
-        *is_power = 1;
-        return 1;
-    }
-    if (unit[0] == '\0') {
-        *joules_multiplier = 1e-3;
-        return 1;
-    }
     return 0;
 }
 
@@ -293,10 +257,15 @@ typedef struct {
     double ane;
     double dram;
     double soc;
+    double system;
     double cpu_clusters;
     double gpu_components;
     int has_cpu;
     int has_gpu;
+    int has_ane;
+    int has_dram;
+    int has_soc;
+    int has_system;
 } PowerValues;
 
 static uint32_t apple_smc_key(const char *name) {
@@ -373,7 +342,7 @@ static int apple_smc_read_float(const AppleSMC *smc, const char *name, double *v
                    ((uint32_t)output.bytes[3] << 24);
     float decoded;
     memcpy(&decoded, &raw, sizeof(decoded));
-    if (!isfinite(decoded) || decoded <= 0.0f || decoded >= 1000.0f) {
+    if (!isfinite(decoded) || decoded <= 0.0f) {
         return 0;
     }
     *value = decoded;
@@ -407,8 +376,7 @@ static void read_power_delta(CFDictionaryRef delta, double seconds, PowerValues 
         channel_name(IOReportChannelGetUnitLabel(channel), unit, sizeof(unit));
 
         double multiplier = 0.0;
-        int is_power = 0;
-        if (!energy_unit(unit, &multiplier, &is_power)) {
+        if (!energy_unit(unit, &multiplier)) {
             continue;
         }
 
@@ -417,13 +385,13 @@ static void read_power_delta(CFDictionaryRef delta, double seconds, PowerValues 
             continue;
         }
         double watts = (double)raw * multiplier;
-        if (!is_power) {
-            watts /= seconds;
-        }
+        watts /= seconds;
 
         if (strstr(name, "CPU Energy") != NULL) {
             values->cpu += watts;
-            values->has_cpu = 1;
+            if (watts > 0.0) {
+                values->has_cpu = 1;
+            }
         } else if (strcmp(name, "EACC_CPU") == 0 ||
                    strcmp(name, "PACC0_CPU") == 0 ||
                    strcmp(name, "PACC1_CPU") == 0) {
@@ -435,18 +403,21 @@ static void read_power_delta(CFDictionaryRef delta, double seconds, PowerValues 
             values->gpu_components += watts;
         } else if (strncmp(name, "ANE", 3) == 0) {
             values->ane += watts;
+            values->has_ane = 1;
         } else if (strncmp(name, "DRAM", 4) == 0) {
             values->dram += watts;
+            values->has_dram = 1;
         }
     }
 
     if (!values->has_cpu || values->cpu <= 0.0) {
         values->cpu = values->cpu_clusters;
+        values->has_cpu = values->cpu > 0.0;
     }
     if (!values->has_gpu) {
         values->gpu = values->gpu_components;
+        values->has_gpu = values->gpu > 0.0;
     }
-    values->soc = values->cpu + values->gpu + values->ane + values->dram;
 }
 
 typedef struct {
@@ -491,15 +462,27 @@ static int power_sampler_init(PowerSampler *sampler) {
 }
 
 static void apply_apple_smc_power(const AppleSMC *smc, PowerValues *values) {
-    double soc = 0.0;
+    double system = 0.0;
     double cpu = 0.0;
-    int has_soc = apple_smc_read_float(smc, "PSTR", &soc);
+    int has_system = apple_smc_read_float(smc, "PSTR", &system);
     int has_cpu = apple_smc_read_float(smc, "PHPC", &cpu);
-    if (has_soc && soc > 0.01) {
-        values->soc = soc;
+    if (has_system) {
+        values->system = system;
+        values->has_system = 1;
     }
-    if (values->cpu <= 0.0 && has_cpu && cpu <= values->soc) {
+    if (has_cpu && (!values->has_cpu || values->cpu <= 0.0)) {
         values->cpu = cpu;
+        values->has_cpu = 1;
+    }
+}
+
+static void compute_soc(PowerValues *values) {
+    if (values->has_cpu || values->has_gpu || values->has_ane || values->has_dram) {
+        values->soc = (values->has_cpu ? values->cpu : 0.0) +
+                      (values->has_gpu ? values->gpu : 0.0) +
+                      (values->has_ane ? values->ane : 0.0) +
+                      (values->has_dram ? values->dram : 0.0);
+        values->has_soc = 1;
     }
 }
 
@@ -510,7 +493,8 @@ static int power_sampler_sample(PowerSampler *sampler, PowerValues *values) {
             return 0;
         }
         apply_apple_smc_power(&sampler->smc, values);
-        return values->soc > 0.0 || values->cpu > 0.0;
+        compute_soc(values);
+        return values->has_cpu || values->has_system;
     }
 
     CFDictionaryRef current = IOReportCreateSamples(sampler->subscription,
@@ -539,8 +523,10 @@ static int power_sampler_sample(PowerSampler *sampler, PowerValues *values) {
     if (sampler->has_smc) {
         apply_apple_smc_power(&sampler->smc, values);
     }
+    compute_soc(values);
     CFRelease(delta);
-    return 1;
+    return values->has_cpu || values->has_gpu || values->has_ane || values->has_dram ||
+           values->has_system;
 }
 
 static void power_sampler_destroy(PowerSampler *sampler) {
@@ -581,45 +567,69 @@ static void emit_charts(int update_every) {
     printf("DIMENSION cpu 'CPU' absolute 1 1000\n");
     printf("DIMENSION gpu 'GPU' absolute 1 1000\n");
     printf("DIMENSION ane 'ANE' absolute 1 1000\n");
-    printf("DIMENSION soc 'SoC Total' absolute 1 1000\n");
+    printf("DIMENSION soc 'SoC' absolute 1 1000\n");
+    printf("DIMENSION system 'System Total' absolute 1 1000\n");
     printf("CHART macos.apple_silicon_thermal_pressure '' 'Apple Silicon Thermal Pressure' 'state' 'sensors' 'macos.apple_silicon_thermal_pressure' 'line' 60002 %d\n",
            update_every);
     printf("DIMENSION state 'Pressure' absolute 1 1\n");
     fflush(stdout);
 }
 
+static void emit_begin(const char *chart, uint64_t now, uint64_t *last_ns) {
+    if (*last_ns == 0) {
+        printf("BEGIN %s\n", chart);
+    } else {
+        printf("BEGIN %s %llu\n", chart, (unsigned long long)((now - *last_ns) / 1000ULL));
+    }
+    *last_ns = now;
+}
+
 static int emit_sample(double average,
                        double maximum,
+                       int have_temp,
                        const PowerValues *power,
+                       int have_power_sample,
                        int pressure,
-                       uint64_t elapsed_us,
-                       int first) {
-    if (first) {
-        printf("BEGIN macos.apple_silicon_temperature\n");
-    } else {
-        printf("BEGIN macos.apple_silicon_temperature %llu\n",
-               (unsigned long long)elapsed_us);
+                       uint64_t now,
+                       uint64_t *last_temp_ns,
+                       uint64_t *last_power_ns,
+                       uint64_t *last_thermal_ns) {
+    if (have_temp) {
+        emit_begin("macos.apple_silicon_temperature", now, last_temp_ns);
+        printf("SET soc_avg %lld\n", (long long)llround(average * 100.0));
+        printf("SET soc_max %lld\n", (long long)llround(maximum * 100.0));
+        printf("END\n");
     }
-    printf("SET soc_avg %lld\n", (long long)llround(average * 100.0));
-    printf("SET soc_max %lld\n", (long long)llround(maximum * 100.0));
-    printf("END\n");
-    if (first) {
-        printf("BEGIN macos.apple_silicon_power\n");
-    } else {
-        printf("BEGIN macos.apple_silicon_power %llu\n",
-               (unsigned long long)elapsed_us);
+    if (have_power_sample) {
+        emit_begin("macos.apple_silicon_power", now, last_power_ns);
+        if (power->has_cpu) {
+            printf("SET cpu %lld\n", (long long)llround(power->cpu * 1000.0));
+        } else {
+            printf("SET cpu\n");
+        }
+        if (power->has_gpu) {
+            printf("SET gpu %lld\n", (long long)llround(power->gpu * 1000.0));
+        } else {
+            printf("SET gpu\n");
+        }
+        if (power->has_ane) {
+            printf("SET ane %lld\n", (long long)llround(power->ane * 1000.0));
+        } else {
+            printf("SET ane\n");
+        }
+        if (power->has_soc) {
+            printf("SET soc %lld\n", (long long)llround(power->soc * 1000.0));
+        } else {
+            printf("SET soc\n");
+        }
+        if (power->has_system) {
+            printf("SET system %lld\n", (long long)llround(power->system * 1000.0));
+        } else {
+            printf("SET system\n");
+        }
+        printf("END\n");
     }
-    printf("SET cpu %lld\n", (long long)llround(power->cpu * 1000.0));
-    printf("SET gpu %lld\n", (long long)llround(power->gpu * 1000.0));
-    printf("SET ane %lld\n", (long long)llround(power->ane * 1000.0));
-    printf("SET soc %lld\n", (long long)llround(power->soc * 1000.0));
-    printf("END\n");
-    if (first) {
-        printf("BEGIN macos.apple_silicon_thermal_pressure\n");
-    } else {
-        printf("BEGIN macos.apple_silicon_thermal_pressure %llu\n",
-               (unsigned long long)elapsed_us);
-    }
+    emit_begin("macos.apple_silicon_thermal_pressure", now, last_thermal_ns);
     printf("SET state %d\n", pressure);
     printf("END\n");
     fflush(stdout);
@@ -662,8 +672,10 @@ int main(int argc, char **argv) {
 
         emit_charts(update_every);
         uint64_t deadline = monotonic_nanoseconds() + 250000000ULL;
-        uint64_t previous_output = 0;
-        int first = 1;
+        uint64_t last_temp_ns = 0;
+        uint64_t last_power_ns = 0;
+        uint64_t last_thermal_ns = 0;
+        int exit_status = 0;
 
         while (!should_stop) {
             sleep_until(deadline);
@@ -673,32 +685,32 @@ int main(int argc, char **argv) {
 
             double average = 0.0;
             double maximum = 0.0;
-            read_temperature(&average, &maximum);
+            int have_temp = read_temperature(&average, &maximum);
             PowerValues power = {0};
-            if (have_power) {
-                power_sampler_sample(&sampler, &power);
-            }
+            int have_power_sample = have_power ? power_sampler_sample(&sampler, &power) : 0;
             uint64_t now = monotonic_nanoseconds();
-            uint64_t elapsed_us = previous_output == 0 ? 0 : (now - previous_output) / 1000ULL;
             if (!emit_sample(average,
                              maximum,
+                             have_temp,
                              &power,
+                             have_power_sample,
                              thermal_pressure(),
-                             elapsed_us,
-                             first)) {
+                             now,
+                             &last_temp_ns,
+                             &last_power_ns,
+                             &last_thermal_ns)) {
+                exit_status = 1;
                 break;
             }
-            previous_output = now;
-            first = 0;
             if (once) {
                 break;
             }
-            deadline += (uint64_t)update_every * 1000000000ULL;
+            deadline = now + (uint64_t)update_every * 1000000000ULL;
         }
 
         if (have_power) {
             power_sampler_destroy(&sampler);
         }
-        return 0;
+        return exit_status;
     }
 }
