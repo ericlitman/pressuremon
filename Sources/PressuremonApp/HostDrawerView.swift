@@ -8,89 +8,20 @@ struct HostDrawerView: View {
     let error: String?
     let isLoading: Bool
     @Binding var processSort: ProcessSort
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(host.osDisplay).font(.caption.weight(.semibold))
-                    Text("30-minute CPU").font(.caption2).foregroundStyle(.secondary)
-                }
-                SparklineView(values: displayedSparkline.values)
-                if isLoading {
-                    ProgressView().controlSize(.small)
-                }
-            }
+            header
             if let error {
                 Text("Unable to load drilldown: \(error)")
-                    .font(.caption).foregroundStyle(.red)
+                    .font(.system(size: 11)).foregroundStyle(Theme.critical)
             }
-            HStack(spacing: 10) {
-                Text("Sensors").font(.caption.weight(.semibold))
-                sensor(host.sensors.temperatureC.map { String(format: "Die %.1f°C", $0) } ?? "—")
-                sensor(host.sensors.powerW.map { String(format: "%.1f W", $0) } ?? "—")
-                if let thermal = host.sensors.thermalPressure {
-                    Text(thermal).statusPill()
-                }
-                sensor(host.sensors.swapGB.map { String(format: "Swap %.1f GB", $0) } ?? "—")
-            }
-            .font(.caption)
-            .padding(.vertical, 7)
             if !host.alerts.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Alerts").font(.caption.weight(.semibold))
-                    ForEach(host.alerts) { alert in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(alert.status).font(.caption2.weight(.semibold))
-                                .foregroundStyle(alert.status == "CRITICAL" ? .red : .orange)
-                            Text(alert.summary).font(.caption2).lineLimit(2)
-                        }
-                    }
-                }
+                alerts
             }
-            Divider().opacity(0.35)
-            HStack {
-                Text("Top processes").font(.caption.weight(.semibold))
-                Spacer()
-                Picker("Sort", selection: $processSort) {
-                    Text("CPU").tag(ProcessSort.cpu); Text("Memory").tag(ProcessSort.memory)
-                }
-                .pickerStyle(.segmented).frame(width: 142)
-            }
-            HStack { Text("Process"); Spacer(); Text("Runtime"); Text("CPU").frame(
-                width: 46,
-                alignment: .trailing
-            ); Text("Memory").frame(width: 64, alignment: .trailing) }
-                .font(.caption2).foregroundStyle(.secondary)
-            ScrollView {
-                LazyVStack(spacing: 4) {
-                    ForEach(sortedProcesses) { process in
-                        HStack(spacing: 7) {
-                            Text(process.name).lineLimit(1)
-                            Spacer()
-                            Text(process.runtime ?? "—").frame(width: 52, alignment: .trailing)
-                            Text(process.cpuPercent.map { "\($0, specifier: "%.1f")%" } ?? "—")
-                                .frame(
-                                    width: 46,
-                                    alignment: .trailing
-                                )
-                            Text(process.memoryGB.map { "\($0, specifier: "%.1f") GB" } ?? "—")
-                                .frame(
-                                    width: 64,
-                                    alignment: .trailing
-                                )
-                        }
-                        .font(.caption.monospacedDigit())
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(Color.accentColor.opacity(0.12)).frame(
-                                width: CGFloat(min(1, max(0, (process.cpuPercent ?? 0) / 100))) *
-                                    210,
-                                height: 18
-                            )
-                        }
-                    }
-                }
-            }
-            .frame(maxHeight: 150)
+            CPUHistoryView(sparkline: drilldown?.sparkline ?? Sparkline())
+            SensorStrip(sensors: host.sensors)
+            ProcessTable(processes: drilldown?.processes ?? [], sort: $processSort)
             HStack(spacing: 8) {
                 action("Open Netdata", url: host.links.netdata)
                 action("SSH", url: host.links.ssh)
@@ -99,33 +30,46 @@ struct HostDrawerView: View {
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(0.04))
+        .padding(14)
+        .background(Theme.surface)
+        .overlay { Rectangle().strokeBorder(Theme.hairline) }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(host.osDisplay).font(.system(size: 12, weight: .semibold))
+            if isLoading {
+                ProgressView().controlSize(.mini)
+            }
+            Spacer()
+            Text(hardwareSummary)
+                .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.08))
+    }
+
+    private var hardwareSummary: String {
+        [
+            host.hardware.chip,
+            host.hardware.cores.map { "\($0)-core" },
+            host.hardware.totalMemoryGB.map { String(format: "%.0f GB", $0) },
+        ].compactMap(\.self).joined(separator: " · ")
+    }
+
+    private var alerts: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(host.alerts) { alert in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(
+                            alert.status == "CRITICAL" ? Theme.critical : Theme.warning
+                        )
+                        .accessibilityLabel(alert.status.capitalized)
+                    Text(alert.summary).lineLimit(2)
+                }
+                .font(.system(size: 11))
+            }
         }
-    }
-
-    private var sortedProcesses: [PressuremonKit.ProcessInfo] {
-        displayedProcesses.sorted {
-            let left = processSort == .cpu ? ($0.cpuPercent ?? 0) : ($0.memoryGB ?? 0)
-            let right = processSort == .cpu ? ($1.cpuPercent ?? 0) : ($1.memoryGB ?? 0)
-            return left == right ? $0.name < $1.name : left > right
-        }
-    }
-
-    private var displayedSparkline: Sparkline {
-        drilldown?.sparkline ?? Sparkline()
-    }
-
-    private var displayedProcesses: [PressuremonKit.ProcessInfo] {
-        drilldown?.processes ?? []
-    }
-
-    private func sensor(_ text: String) -> some View {
-        Text(text).foregroundStyle(.secondary)
     }
 
     private func action(_ title: String, url: URL?) -> some View {
@@ -133,54 +77,221 @@ struct HostDrawerView: View {
             if let url {
                 NSWorkspace.shared.open(url)
             }
-        }.buttonStyle(.bordered)
-            .controlSize(.small).disabled(url == nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(url == nil)
+    }
+}
+
+private struct SensorStrip: View {
+    let sensors: Sensors
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 6) {
+                reading("Temp", sensors.temperatureC, "%.1f°C")
+                thermalPill
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            reading("Power", sensors.powerW, "%.1f W")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            reading("Swap", sensors.swapGB, "%.1f GB")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 5))
+    }
+
+    private func reading(_ title: String, _ value: Double?, _ format: String) -> some View {
+        HStack(spacing: 6) {
+            Text(title).foregroundStyle(Theme.textSecondary)
+            Text(value.map { String(format: format, $0) } ?? "—")
+                .fontWeight(.semibold).monospacedDigit()
+        }
+        .font(.system(size: 11))
+    }
+
+    @ViewBuilder private var thermalPill: some View {
+        if let pressure = sensors.thermalPressure, !pressure.isEmpty,
+           pressure.caseInsensitiveCompare("Nominal") != .orderedSame
+        {
+            let color = pressure.caseInsensitiveCompare("Fair") == .orderedSame
+                ? Theme.warning : Theme.critical
+            Text(pressure)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(color)
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(color.opacity(0.16), in: Capsule())
+        }
     }
 }
 
 enum ProcessSort { case cpu, memory }
 
-private struct SparklineView: View {
-    let values: [Double]
+private struct ProcessTable: View {
+    let processes: [HostProcess]
+    @Binding var sort: ProcessSort
+
     var body: some View {
-        Canvas { context, size in
-            guard values.count > 1, let low = values.min(), let high = values.max() else { return }
-            let span = max(high - low, 1)
-            var area = Path(); var line = Path()
-            for (index, value) in values.enumerated() {
-                let horizontalPosition = size.width * CGFloat(index) / CGFloat(values.count - 1)
-                let verticalPosition = 6 + (size.height - 12) * (1 - CGFloat((value - low) / span))
-                if index == 0 {
-                    line.move(to: CGPoint(x: horizontalPosition, y: verticalPosition)); area
-                        .move(to: CGPoint(
-                            x: horizontalPosition,
-                            y: size.height - 6
-                        )); area.addLine(to: CGPoint(x: horizontalPosition, y: verticalPosition))
-                } else {
-                    line.addLine(to: CGPoint(x: horizontalPosition, y: verticalPosition)); area
-                        .addLine(to: CGPoint(
-                            x: horizontalPosition,
-                            y: verticalPosition
-                        ))
+        VStack(spacing: 0) {
+            row(
+                name: Text("Top Processes").fontWeight(.semibold),
+                cpu: sortButton("CPU", .cpu),
+                memory: sortButton("Memory", .memory),
+                runtime: Text("Runtime").foregroundStyle(Theme.textSecondary)
+            )
+            .font(.system(size: 11))
+            .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(sortedProcesses) { process in
+                        row(
+                            name: Text(process.name),
+                            cpu: Text(process.cpuPercent
+                                .map { String(format: "%.1f%%", $0) } ?? "—")
+                                .foregroundStyle(
+                                    UtilizationTone(percent: process.cpuPercent).textColor
+                                ),
+                            memory: Text(
+                                process.memoryGB.map { String(format: "%.1f GB", $0) } ?? "—"
+                            ),
+                            runtime: Text(process.runtime ?? "—")
+                                .foregroundStyle(Theme.textSecondary)
+                        )
+                        .font(.system(size: 11).monospacedDigit())
+                    }
                 }
             }
-            area.addLine(to: CGPoint(x: size.width, y: size.height - 6)); area.closeSubpath()
-            context.fill(area, with: .color(.accentColor.opacity(0.11)))
-            context.stroke(line, with: .color(.accentColor), lineWidth: 1.75)
+            .frame(height: 132)
         }
-        .frame(width: 190, height: 48)
-        .overlay(alignment: .bottomTrailing) {
-            if let low = values.min(), let high = values.max(), let now = values.last {
-                Text(String(format: "min %.0f · peak %.0f · now %.0f", low, high, now))
-                    .font(.system(size: 8).monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    private func row(
+        name: some View, cpu: some View, memory: some View, runtime: some View
+    ) -> some View {
+        HStack(spacing: 8) {
+            name.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            cpu.frame(width: 58, alignment: .trailing)
+            memory.frame(width: 70, alignment: .trailing)
+            runtime.frame(width: 70, alignment: .trailing)
+        }
+        .frame(height: 22)
+    }
+
+    private func sortButton(_ title: String, _ key: ProcessSort) -> some View {
+        Button { sort = key } label: {
+            HStack(spacing: 3) {
+                if sort == key {
+                    Image(systemName: "arrowtriangle.down.fill").font(.system(size: 6))
+                }
+                Text(title)
             }
+            .foregroundStyle(sort == key ? Theme.textPrimary : Theme.textSecondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(sort == key ? .isSelected : [])
+    }
+
+    private var sortedProcesses: [HostProcess] {
+        processes.sorted {
+            let left = sort == .cpu ? ($0.cpuPercent ?? 0) : ($0.memoryGB ?? 0)
+            let right = sort == .cpu ? ($1.cpuPercent ?? 0) : ($1.memoryGB ?? 0)
+            return left == right ? $0.name < $1.name : left > right
         }
     }
 }
 
-private extension View {
-    func statusPill() -> some View {
-        padding(.horizontal, 7).padding(.vertical, 2)
-            .background(.quaternary).clipShape(Capsule())
+private struct CPUHistoryView: View {
+    let sparkline: Sparkline
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text("30-min CPU").font(.system(size: 11, weight: .semibold))
+                Spacer()
+                if let low = values.min(), let peak = values.max(), let now = values.last {
+                    Text(String(format: "min %.0f%% · peak %.0f%% · now %.0f%%", low, peak, now))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            HStack(spacing: 8) {
+                plot
+                VStack(alignment: .leading) {
+                    axisLabel(String(format: "%.0f%%", ceiling))
+                    Spacer()
+                    axisLabel(String(format: "%.0f%%", ceiling / 2))
+                    Spacer()
+                    axisLabel("0%")
+                }
+                .padding(.vertical, -6)
+                .frame(width: 30, alignment: .leading)
+            }
+            .frame(height: 62)
+            HStack {
+                axisLabel("-30m")
+                Spacer()
+                axisLabel("-15m")
+                Spacer()
+                axisLabel("now")
+            }
+            .padding(.trailing, 38)
+        }
+    }
+
+    private var values: [Double] {
+        sparkline.values
+    }
+
+    private func position(of index: Int) -> Double {
+        guard let timestamps = sparkline.timestamps, timestamps.count == values.count,
+              let start = sparkline.windowStart, let end = sparkline.windowEnd, start < end
+        else { return values.count > 1 ? Double(index) / Double(values.count - 1) : 1 }
+        return min(max((timestamps[index] - start) / (end - start), 0), 1)
+    }
+
+    private var ceiling: Double {
+        let peak = values.max() ?? 0
+        return [10, 20, 40, 60, 80].first { $0 >= peak * 1.12 } ?? 100
+    }
+
+    private var plot: some View {
+        Canvas { context, size in
+            for fraction in [0, 0.5, 1] {
+                let height = min(size.height * fraction, size.height - 1)
+                context.fill(
+                    Path(CGRect(x: 0, y: height, width: size.width, height: 1)),
+                    with: .color(Theme.hairline)
+                )
+            }
+            let points = values.enumerated().map { index, value in
+                CGPoint(x: size.width * position(of: index),
+                        y: size.height * (1 - value / ceiling))
+            }
+            guard let first = points.first, let last = points.last else { return }
+            guard points.count > 1 else {
+                let dot = CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4)
+                context.fill(Path(ellipseIn: dot), with: .color(Theme.bar))
+                return
+            }
+            var line = Path()
+            line.addLines(points)
+            var area = line
+            area.addLine(to: CGPoint(x: last.x, y: size.height))
+            area.addLine(to: CGPoint(x: first.x, y: size.height))
+            area.closeSubpath()
+            context.fill(area, with: .color(Theme.bar.opacity(0.14)))
+            context.stroke(line, with: .color(Theme.bar), lineWidth: 1.5)
+        }
+        .accessibilityLabel("CPU over 30 minutes")
+    }
+
+    private func axisLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, design: .monospaced))
+            .foregroundStyle(Theme.textMuted)
     }
 }

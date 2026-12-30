@@ -24,18 +24,16 @@ final class AppModel: ObservableObject {
     private var refreshGeneration = 0
     private var drilldownTasks: [String: Task<Void, Never>] = [:]
     private var drilldownTokens: [String: UUID] = [:]
-    private var manualConnectTask: Task<Void, Never>?
+    private var manualProbeTask: Task<Void, Never>?
+    private var userSelectedCandidate = false
 
     init() {
         let store = PreferencesStore()
         preferences = store
         hiddenHostIDs = store.hiddenHostIDs
         onboarding = !store.onboardingComplete
-        if #available(macOS 13.0, *) {
-            setupState = OnboardingState(launchAtLogin: SMAppService.mainApp.status == .enabled)
-        } else {
-            setupState = OnboardingState()
-        }
+        setupState = OnboardingState(launchAtLogin: Self.isLaunchAtLoginEnabled())
+        setupState.selectedCandidateID = store.selectedParentURL?.absoluteString
     }
 
     func refresh() async {
@@ -62,17 +60,7 @@ final class AppModel: ObservableObject {
         }
         guard !Task.isCancelled else { return }
         if onboarding {
-            setupState.phase = .discovering
-            do {
-                let candidates = try await discovery.discover()
-                guard isCurrent(generation) else { return }
-                setupState.candidates = candidates
-                setupState.phase = candidates.isEmpty ? .manual : .ready
-            } catch {
-                guard isCurrent(generation) else { return }
-                setupState.phase = .manual
-                lastError = error.localizedDescription
-            }
+            await performDiscovery(generation: generation)
             return
         }
         guard let parent = preferences.selectedParentURL else { return }
@@ -100,7 +88,7 @@ final class AppModel: ObservableObject {
 
     func startMonitoring(_ candidate: DiscoveryCandidate) {
         cancelRefresh()
-        cancelManualConnection()
+        clearManualProbe()
         cancelAllDrilldowns()
         preferences.selectedParentURL = candidate.baseURL
         preferences.onboardingComplete = true
@@ -125,17 +113,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func expand(_ host: HostTelemetry) {
-        let id = host.id
+    func toggleExpanded(_ id: String) {
         if expandedID == id {
             expandedID = nil
             cancelDrilldown(id)
             return
         }
+        guard let host = snapshot.hosts.first(where: { $0.id == id }) else { return }
         if let expandedID {
             cancelDrilldown(expandedID)
         }
-        withAnimation(.easeInOut(duration: 0.2)) { expandedID = id }
+        expandedID = id
         startDrilldown(for: host)
     }
 
@@ -146,86 +134,24 @@ final class AppModel: ObservableObject {
         isRefreshing = false
     }
 
-    func cancelManualConnection() {
-        manualConnectTask?.cancel()
-        manualConnectTask = nil
-    }
-
     func closeOnboarding() {
-        cancelManualConnection()
+        clearManualProbe()
         cancelRefresh()
         onboarding = false
     }
 
     func openOnboarding() {
-        if #available(macOS 13.0, *) {
-            setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
-        }
+        setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
         lastError = nil
         onboarding = true
         Task { await refresh() }
     }
 
     private static func isLaunchAtLoginEnabled() -> Bool {
-        if #available(macOS 13.0, *) {
-            return SMAppService.mainApp.status == .enabled
-        }
-        return false
-    }
-
-    func connectManual() {
-        cancelManualConnection()
-        guard let url = manualURL() else { return }
-        setupState.manualError = nil
-        let task = Task { [weak self] in
-            guard let self, await client.checkReachability(url) else {
-                guard !Task.isCancelled, let self else { return }
-                setupState.manualError = "Netdata could not be reached at this address."
-                return
-            }
-            guard !Task.isCancelled else { return }
-            startMonitoring(DiscoveryCandidate(baseURL: url, isParent: true, isLocal: false))
-        }
-        manualConnectTask = task
-    }
-
-    private func manualURL() -> URL? {
-        let input = setupState.manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasScheme = input.range(of: "://") != nil
-        let normalized: String
-        if hasScheme {
-            normalized = input
-        } else {
-            let components = URLComponents(string: "https://\(input)")
-            let local = components?.host == "localhost" || components?.host == "127.0.0.1"
-            let insecurePort = components?.port == 19999
-            normalized = (local || insecurePort ? "http://" : "https://") + input
-        }
-        guard let components = URLComponents(string: normalized),
-              components.scheme == "http" || components.scheme == "https",
-              let host = components.host, !host.isEmpty,
-              components.user == nil, components.password == nil,
-              components.query == nil, components.fragment == nil,
-              let url = components.url
-        else {
-            setupState.manualError =
-                "Enter an HTTP or HTTPS Netdata URL without credentials or query parameters."
-            return nil
-        }
-        return url
-    }
-
-    func setHostIncluded(_ host: String, _ included: Bool) {
-        if included {
-            hiddenHostIDs.remove(host)
-        } else {
-            hiddenHostIDs.insert(host)
-        }
-        preferences.hiddenHostIDs = hiddenHostIDs
+        SMAppService.mainApp.status == .enabled
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
-        guard #available(macOS 13.0, *) else { return }
         do {
             let service = SMAppService.mainApp
             if enabled {
@@ -237,7 +163,7 @@ final class AppModel: ObservableObject {
             lastError = nil
         } catch {
             lastError = error.localizedDescription
-            setupState.launchAtLogin = SMAppService.mainApp.status == .enabled
+            setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
         }
     }
 }
@@ -302,5 +228,158 @@ private extension AppModel {
         }
         drilldownTasks = [:]
         drilldownTokens = [:]
+    }
+}
+
+extension AppModel {
+    var selectedCandidate: DiscoveryCandidate? {
+        setupState.candidates.first { $0.id == setupState.selectedCandidateID }
+    }
+
+    private func performDiscovery(generation: Int) async {
+        setupState.phase = .discovering
+        setupState.candidates = []
+        setupState.localProbe = .probing
+        setupState.tailscaleProbe = .probing
+        setupState.discoveryFinished = false
+        userSelectedCandidate = false
+        async let saved: Void = probeSaved(generation: generation)
+        async let local: Void = probeLocal(generation: generation)
+        async let tailscale: Void = probeTailscale(generation: generation)
+        _ = await (saved, local, tailscale)
+        guard isCurrent(generation) else { return }
+        setupState.discoveryFinished = true
+    }
+
+    func selectCandidate(_ id: String?) {
+        userSelectedCandidate = true
+        setupState.selectedCandidateID = id
+    }
+
+    private func probeSaved(generation: Int) async {
+        guard let saved = preferences.selectedParentURL,
+              saved != DiscoveryService.localURL else { return }
+        let candidates = await discovery.probe([saved])
+        guard isCurrent(generation) else { return }
+        mergeDiscovered(candidates)
+    }
+
+    private func probeLocal(generation: Int) async {
+        let candidate = await discovery.probeLocal()
+        guard isCurrent(generation) else { return }
+        setupState.localProbe = candidate.map { .found($0.discoveredHosts.count) } ?? .none
+        if let candidate {
+            mergeDiscovered([candidate])
+        }
+    }
+
+    private func probeTailscale(generation: Int) async {
+        let result = await discovery.probeTailscale()
+        guard isCurrent(generation) else { return }
+        let servers = Set(result.candidates.map(\.baseURL.host))
+        setupState.tailscaleProbe = if !result.isAvailable {
+            .unavailable
+        } else if servers.isEmpty {
+            .none
+        } else {
+            .found(servers.count)
+        }
+        mergeDiscovered(result.candidates)
+    }
+
+    private func mergeDiscovered(_ incoming: [DiscoveryCandidate]) {
+        guard !incoming.isEmpty else { return }
+        let existing = setupState.candidates.filter { candidate in
+            !incoming.contains { $0.id == candidate.id }
+        }
+        do {
+            setupState.candidates = try discovery.rank(incoming + existing)
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+        if !userSelectedCandidate {
+            let saved = setupState.candidates.first { $0.baseURL == preferences.selectedParentURL }
+            setupState.selectedCandidateID = (saved ?? setupState.candidates.first)?.id
+        }
+        if setupState.phase == .discovering {
+            setupState.phase = .ready
+        }
+    }
+
+    func clearManualProbe() {
+        manualProbeTask?.cancel()
+        manualProbeTask = nil
+        setupState.isProbingManual = false
+        setupState.manualError = nil
+        setupState.manualProbedCandidate = nil
+    }
+
+    func probeManualServer() {
+        clearManualProbe()
+        let url: URL
+        switch NetdataURLParser.parse(setupState.manualURL) {
+        case let .success(parsed): url = parsed
+        case let .failure(error):
+            setupState.manualError = error.localizedDescription
+            return
+        }
+        setupState.isProbingManual = true
+        manualProbeTask = Task {
+            let summary = try? await client.nodeSummary(at: url)
+            guard !Task.isCancelled else { return }
+            setupState.isProbingManual = false
+            guard let summary else {
+                setupState.manualError = "Can’t reach Netdata at \(url.absoluteString)."
+                return
+            }
+            guard !summary.discoveredHosts.isEmpty else {
+                setupState.manualError = "No hosts found on Netdata at \(url.absoluteString)."
+                return
+            }
+            setupState.manualProbedCandidate = DiscoveryCandidate(baseURL: url, summary: summary)
+        }
+    }
+
+    func connectManualCandidate() {
+        guard let candidate = setupState.manualProbedCandidate else { return }
+        setupState.candidates.removeAll { $0.id == candidate.id }
+        setupState.candidates.append(candidate)
+        selectCandidate(candidate.id)
+        setupState.manualURL = ""
+        backFromManual()
+    }
+
+    func backFromManual() {
+        clearManualProbe()
+        setupState.phase = setupState.candidates.isEmpty ? .discovering : .ready
+    }
+
+    func isHidden(id: String, nodeName: String) -> Bool {
+        hiddenHostIDs.contains(id) || hiddenHostIDs.contains(nodeName)
+    }
+
+    func setHostIncluded(_ host: DiscoveredHost, _ included: Bool) {
+        setHosts([host], included: included)
+    }
+
+    func selectAllHosts(for candidate: DiscoveryCandidate) {
+        setHosts(candidate.discoveredHosts, included: true)
+    }
+
+    func selectNoHosts(for candidate: DiscoveryCandidate) {
+        setHosts(candidate.discoveredHosts, included: false)
+    }
+
+    private func setHosts(_ hosts: [DiscoveredHost], included: Bool) {
+        for host in hosts {
+            hiddenHostIDs.remove(host.nodeName)
+            if included {
+                hiddenHostIDs.remove(host.id)
+            } else {
+                hiddenHostIDs.insert(host.id)
+            }
+        }
+        preferences.hiddenHostIDs = hiddenHostIDs
     }
 }

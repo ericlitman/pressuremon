@@ -4,39 +4,80 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct HardwareSilhouetteView: View {
-    let host: HostTelemetry
+    private let identity: HardwareIdentity
+    private let size: CGSize
+
+    init(operatingSystem: HostOS, hardware: HardwareInfo, fallbackName: String, size: CGSize) {
+        identity = HardwareIdentity(
+            operatingSystem: operatingSystem, hardware: hardware, fallbackName: fallbackName
+        )
+        self.size = size
+    }
+
+    init(host: HostTelemetry, size: CGSize) {
+        identity = HardwareIdentity(host)
+        self.size = size
+    }
+
+    init(host: DiscoveredHost, size: CGSize) {
+        identity = HardwareIdentity(host)
+        self.size = size
+    }
 
     var body: some View {
         Group {
-            if host.operatingSystem == .linux {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 27, weight: .medium))
-                    .foregroundStyle(.primary)
-            } else {
-                Image(nsImage: hardwareImage)
+            if let image = identity.image {
+                Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
+            } else {
+                Image(systemName: "server.rack")
+                    .font(.system(size: size.height * 0.7, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
             }
         }
-        .frame(width: 42, height: 34)
-        .accessibilityLabel(Self.displayName(for: host))
+        .frame(width: size.width, height: size.height)
+        .accessibilityLabel(identity.displayName)
     }
+}
 
-    static func displayName(for host: HostTelemetry) -> String {
-        if host.operatingSystem == .linux {
-            return "Linux server"
+@MainActor
+struct HardwareIdentity {
+    let displayName: String
+    let image: NSImage?
+
+    private static let catalogImages = Dictionary(
+        uniqueKeysWithValues: HardwareCatalog.shared.entries.map { entry in
+            (entry.id, HardwareCatalog.shared.imageURL(for: entry).flatMap(NSImage.init))
         }
-        return resolvedType(for: host)?.localizedDescription ?? host.hardware.model ?? host
-            .displayName
+    )
+
+    init(_ host: HostTelemetry) {
+        self.init(operatingSystem: host.operatingSystem, hardware: host.hardware,
+                  fallbackName: host.displayName)
     }
 
-    private var hardwareImage: NSImage {
-        let fallback = UTType("com.apple.xserve") ?? .item
-        return NSWorkspace.shared.icon(for: Self.resolvedType(for: host) ?? fallback)
+    init(_ host: DiscoveredHost) {
+        self.init(operatingSystem: host.operatingSystem, hardware: host.hardware,
+                  fallbackName: host.nodeName)
     }
 
-    private static func resolvedType(for host: HostTelemetry) -> UTType? {
-        if let productCode = host.hardware.productCode, !productCode.isEmpty,
+    init(operatingSystem: HostOS, hardware: HardwareInfo, fallbackName: String) {
+        if let entry = HardwareCatalog.shared.match(hardware) {
+            displayName = entry.displayName
+            image = Self.catalogImages[entry.id] ?? nil
+        } else if operatingSystem == .macOS {
+            let type = Self.appleType(for: hardware.productCode)
+            displayName = type?.localizedDescription ?? fallbackName
+            image = NSWorkspace.shared.icon(for: type ?? .item)
+        } else {
+            displayName = "Linux server"
+            image = nil
+        }
+    }
+
+    private static func appleType(for productCode: String?) -> UTType? {
+        if let productCode, !productCode.isEmpty,
            let type = UTType(
                tag: productCode,
                tagClass: UTTagClass(rawValue: "com.apple.device-model-code"),

@@ -19,6 +19,7 @@ let package = Package(
             name: "PressuremonKit",
             dependencies: ["CPressuremonCore"],
             path: "Sources/PressuremonKit",
+            resources: [.copy("Resources/HardwareCatalog")],
             swiftSettings: [.enableUpcomingFeature("ApproachableConcurrency")]
         ),
         .executableTarget(

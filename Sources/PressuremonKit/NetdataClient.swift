@@ -15,15 +15,6 @@ public struct TailscalePeer: Codable, Sendable, Equatable {
     }
 }
 
-private struct NodeRecord: Decodable, Sendable {
-    var nodeID: String
-    var nodeName: String
-    var state: String
-    var labels: [String: String] = [:]
-    enum CodingKeys: String,
-        CodingKey { case nodeID = "mg"; case nodeName = "nm"; case state; case labels }
-}
-
 private struct FleetEnvelopeInput {
     var parent: URL
     var nodes: Data
@@ -50,7 +41,9 @@ public struct NetdataClient: Sendable {
                            now: Date = .now) async throws -> FleetSnapshot
     {
         let nodesData = try await get(parent.appending(path: "api/v2/nodes"))
-        _ = try parseNodes(nodesData)
+        let nodes = try Dictionary(
+            parseNodes(nodesData).map { ($0.nodeID, $0) }, uniquingKeysWith: { first, _ in first }
+        )
         var alertComponents = URLComponents(
             url: parent.appending(path: "api/v2/alerts"),
             resolvingAgainstBaseURL: false
@@ -74,41 +67,49 @@ public struct NetdataClient: Sendable {
         ))
         let normalized = try bridge.ingestFleet(envelope)
         let decoded = try JSONDecoder().decode(IngestOutput.self, from: normalized)
-        let hosts = decoded.hosts.map { attachLinks($0, parent: parent) }
+        let hosts = decoded.hosts.map { host in
+            var output = attachLinks(host, parent: parent)
+            let labels = nodes[host.id]?.labels
+            output.hardware.sysVendor = labels?["_hw_sys_vendor"]
+            output.hardware.productName = labels?["_hw_product_name"]
+            output.hardware.productType = labels?["_hw_product_type"]
+            return output
+        }
         return FleetSnapshot(hosts: hosts, collectedAt: now, history: decoded.history)
     }
 
     public func fetchDrilldown(parent: URL, host: HostTelemetry) async throws -> HostDrilldown {
         async let sparklineData = get(dataURL(parent: parent, context: "system.cpu", node: host.id,
                                               groupBy: "dimension", after: -1800, points: 30))
-        let sparkline = try await sparklineData
+        let sparkline = try await jsonObject(sparklineData)
         let optionalData = try await fetchOptionalDrilldownData(parent: parent, host: host)
         let envelope = try JSONSerialization.data(withJSONObject: [
             "mg": host.id,
-            "sparkline_json": jsonObject(sparkline),
+            "sparkline_json": sparkline,
             "app_cpu_json": jsonObject(optionalData[0]),
             "app_mem_json": jsonObject(optionalData[1]),
             "app_uptime_json": jsonObject(optionalData[2]),
         ])
         let normalized = try bridge.parseDrilldown(envelope)
         let drilldown = try JSONDecoder().decode(DrilldownOutput.self, from: normalized)
-        return HostDrilldown(sparkline: Sparkline(values: drilldown.sparkline),
+        return HostDrilldown(sparkline: Sparkline(values: drilldown.sparkline, response: sparkline),
                              processes: drilldown.processes)
     }
 
     public func nodeSummary(at url: URL) async throws -> NodeSummary {
         let data = try await get(url.appending(path: "api/v2/nodes"))
         let nodes = try parseNodes(data)
-        return NodeSummary(isParent: nodes.contains { $0.labels["_is_parent"] == "true" },
+        let parent = nodes.first { $0.labels["_is_parent"] == "true" }
+        let server = parent ?? nodes.first { $0.isServer(at: url) }
+            ?? (nodes.count == 1 ? nodes.first : nil)
+        return NodeSummary(isParent: parent != nil,
                            reachableHostCount: nodes.filter { $0.state == "reachable" }.count,
-                           hosts: nodes.map(\.nodeName))
-    }
-
-    public func checkReachability(_ url: URL) async -> Bool {
-        do {
-            _ = try await nodeSummary(at: url)
-            return true
-        } catch { return false }
+                           hosts: nodes.map(\.nodeName),
+                           discoveredHosts: nodes.map(DiscoveredHost.init).sorted {
+                               ($0.status.sortOrder, $0.nodeName)
+                                   < ($1.status.sortOrder, $1.nodeName)
+                           },
+                           serverHost: server.map(DiscoveredHost.init))
     }
 
     private func attachLinks(_ host: HostTelemetry, parent: URL) -> HostTelemetry {
@@ -178,6 +179,8 @@ public struct NetdataClient: Sendable {
         public var isParent: Bool
         public var reachableHostCount: Int
         public var hosts: [String]
+        public var discoveredHosts: [DiscoveredHost]
+        public var serverHost: DiscoveredHost?
     }
 
     private struct NodesEnvelope: Decodable { var nodes: [NodeRecord] }
@@ -186,7 +189,7 @@ public struct NetdataClient: Sendable {
     }
 
     private struct DrilldownOutput: Decodable {
-        var sparkline: [Double]; var processes: [ProcessInfo]
+        var sparkline: [Double]; var processes: [HostProcess]
     }
 
     private func parseNodes(_ data: Data) throws -> [NodeRecord] {
@@ -326,6 +329,27 @@ private extension NetdataClient {
         }
         components.queryItems = query
         return components.url!
+    }
+}
+
+private extension Sparkline {
+    init(values: [Double], response: [String: Any]) {
+        let chart = response["result"] as? [String: Any] ?? response
+        let labels = chart["labels"] as? [String] ?? []
+        let rows = chart["data"] as? [[Any]] ?? []
+        let timestamps = rows.filter { row in
+            row.indices.dropFirst().contains { index in
+                let isTime = labels.indices.contains(index) && labels[index] == "time"
+                let sample = (row[index] as? [Any])?.first ?? row[index]
+                return !isTime && sample is NSNumber
+            }
+        }
+        .map { ($0.first as? NSNumber)?.doubleValue ?? 0 }
+        .sorted()
+        let view = response["view"] as? [String: Any]
+        let end = (view?["before"] as? NSNumber)?.doubleValue ?? timestamps.last
+        let start = (view?["after"] as? NSNumber)?.doubleValue ?? end.map { $0 - 1800 }
+        self.init(values: values, timestamps: timestamps, windowStart: start, windowEnd: end)
     }
 }
 

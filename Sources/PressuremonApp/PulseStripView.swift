@@ -1,36 +1,79 @@
 import PressuremonKit
 import SwiftUI
 
+private enum PanelColumns {
+    static let metric: CGFloat = 92
+    static let alert: CGFloat = 24
+    static let spacing: CGFloat = 10
+    static let inset: CGFloat = 14
+}
+
 struct PulseStripView: View {
     @ObservedObject var model: AppModel
     @State private var processSort = ProcessSort.cpu
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text("Pressuremon").font(.title3.weight(.semibold))
-                Text("\(liveCount)/\(visibleHosts.count) live")
-                    .font(.caption.monospacedDigit()).padding(
-                        .horizontal,
-                        8
-                    ).padding(.vertical, 4).background(.quaternary).clipShape(Capsule())
-                Spacer()
-                Button { Task { await model.refresh() } } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .rotationEffect(.degrees(model.isRefreshing ? 360 : 0))
-                }
-                .buttonStyle(.borderless).disabled(model.isRefreshing)
-                Button {
-                    model.openOnboarding()
-                } label: { Image(systemName: "gearshape") }
-                    .buttonStyle(.borderless)
+            topBar
+            columnHeader
+            hostList
+            footer
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Text("Pressuremon").font(.system(size: 13, weight: .semibold))
+            Text("\(liveCount)/\(visibleHosts.count) live")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Theme.hover, in: Capsule())
+            Spacer()
+            Button { Task { await model.refresh() } } label: {
+                Image(systemName: "arrow.clockwise")
+                    .symbolEffect(.rotate, isActive: model.isRefreshing)
             }
-            .padding(.bottom, 12)
+            .disabled(model.isRefreshing)
+            .accessibilityLabel("Refresh")
+            Button { model.openOnboarding() } label: { Image(systemName: "gearshape") }
+                .accessibilityLabel("Settings")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, PanelColumns.inset)
+        .frame(height: 42)
+    }
+
+    private var columnHeader: some View {
+        HStack(spacing: PanelColumns.spacing) {
+            Text("HOST").frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(["CPU", "MEMORY", "DISK /"], id: \.self) { title in
+                Text(title).frame(width: PanelColumns.metric, alignment: .leading)
+            }
+            Color.clear.frame(width: PanelColumns.alert, height: 1)
+        }
+        .font(.system(size: 10.5, weight: .semibold))
+        .foregroundStyle(Theme.textSecondary)
+        .padding(.horizontal, PanelColumns.inset)
+        .frame(height: 25)
+        .background(Theme.surface)
+        .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
+    }
+
+    private var hostList: some View {
+        ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 0) {
+                VStack(spacing: 0) {
                     ForEach(visibleHosts) { host in
                         VStack(spacing: 0) {
                             HostPulseRow(host: host, expanded: model.expandedID == host.id) {
-                                model.expand(host)
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    model.toggleExpanded(host.id)
+                                } completion: {
+                                    if model.expandedID == host.id {
+                                        withAnimation { proxy.scrollTo(host.id, anchor: .bottom) }
+                                    }
+                                }
                             }
                             if model.expandedID == host.id {
                                 HostDrawerView(
@@ -41,41 +84,46 @@ struct PulseStripView: View {
                                     processSort: $processSort
                                 )
                             }
-                            Divider().opacity(0.25)
                         }
-                        .contentShape(Rectangle())
+                        .id(host.id)
                     }
                 }
             }
-            HStack {
-                if let error = model.lastError {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(error).lineLimit(1)
-                } else if let lastUpdated = model.lastUpdated {
-                    Text(updatedText(lastUpdated))
-                }
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
         }
     }
 
-    private var visibleHosts: [HostTelemetry] {
-        model.snapshot.hosts.filter {
-            !model.hiddenHostIDs.contains($0.id) && !model.hiddenHostIDs.contains($0.nodeName)
+    private var footer: some View {
+        HStack(spacing: 5) {
+            if let error = model.lastError {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(error).lineLimit(1).help(error)
+            } else if let lastUpdated = model.lastUpdated {
+                TimelineView(.periodic(from: lastUpdated, by: 1)) { context in
+                    Text(updatedText(lastUpdated, now: context.date))
+                }
+            }
         }
+        .font(.system(size: 10.5).monospacedDigit())
+        .foregroundStyle(model.lastError == nil ? Theme.textMuted : Theme.warning)
+        .padding(.horizontal, PanelColumns.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 28)
+        .overlay(alignment: .top) { Theme.hairline.frame(height: 1) }
+    }
+
+    private var visibleHosts: [HostTelemetry] {
+        model.snapshot.hosts.filter { !model.isHidden(id: $0.id, nodeName: $0.nodeName) }
     }
 
     private var liveCount: Int {
         visibleHosts.filter { $0.status == .reachable }.count
     }
 
-    private func updatedText(_ date: Date) -> String {
+    private func updatedText(_ date: Date, now: Date) -> String {
         let relative = RelativeDateTimeFormatter()
         relative.unitsStyle = .short
-        return "Updated " + relative.localizedString(for: date, relativeTo: .now)
+        relative.dateTimeStyle = .named
+        return "Updated " + relative.localizedString(for: date, relativeTo: max(now, date))
     }
 }
 
@@ -83,106 +131,130 @@ private struct HostPulseRow: View {
     let host: HostTelemetry
     let expanded: Bool
     let action: () -> Void
+    @State private var isHovered = false
+
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                HardwareSilhouetteView(host: host)
-                VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: PanelColumns.spacing) {
+                HardwareSilhouetteView(host: host, size: CGSize(width: 32, height: 26))
+                VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
-                        Text(host.displayName).font(.callout.weight(.semibold))
-                        Text(host.status.rawValue.capitalized).font(.caption2)
-                            .foregroundStyle(statusColor).padding(
-                                .horizontal,
-                                6
-                            ).padding(.vertical, 2).background(statusColor.opacity(0.12))
-                            .clipShape(Capsule())
+                        Text(host.displayName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                        statusPill
                     }
-                    Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(HardwareIdentity(host).displayName)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 4)
-                MetricColumn(
+                .frame(maxWidth: .infinity, alignment: .leading)
+                MetricCell(
                     title: "CPU",
-                    value: host.cpu.percent,
-                    detail: host.cpu.value.map { String(format: "load %.1f", $0) },
-                    warning: false
+                    percent: host.cpu.percent,
+                    detail: host.cpu.value.map { String(format: "load %.1f", $0) }
                 )
-                MetricColumn(
-                    title: "Memory",
-                    value: host.memory.percent,
-                    detail: gb(host.memory.usedGB, host.memory.totalGB),
-                    warning: (host.memory.percent ?? 0) >= 80
-                )
-                MetricColumn(
+                MetricCell(title: "Memory", percent: host.memory.percent, detail: memoryDetail)
+                MetricCell(
                     title: "Disk /",
-                    value: host.disk.percentUsed,
-                    detail: host.disk.freeGB.map { String(format: "%.0f GB free", $0) },
-                    warning: (host.disk.percentUsed ?? 0) >= 80
+                    percent: host.disk.percentUsed,
+                    detail: host.disk.freeGB.map { String(format: "%.0f GB free", $0) }
                 )
-                if !host.alerts.isEmpty {
-                    Text("\(host.alerts.count)")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(host.alerts
-                            .contains { $0.status == "CRITICAL" } ? .red : .orange)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background((host.alerts.contains { $0.status == "CRITICAL" } ? Color
-                                .red : .orange).opacity(0.13))
-                        .clipShape(Capsule())
-                }
-                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
-                    .foregroundStyle(.secondary)
+                Color.clear
+                    .frame(width: PanelColumns.alert)
+                    .overlay(alignment: .trailing) { AlertBadge(alerts: host.alerts) }
             }
-            .padding(.vertical, 9)
+            .padding(.horizontal, PanelColumns.inset)
+            .frame(height: 43)
+            .background(isHovered || expanded ? Theme.hover : .clear)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        Theme.hairline.frame(height: 1)
     }
 
-    private var statusColor: Color {
-        host.status == .reachable ? .green : host.status == .stale ? .orange : .secondary
+    @ViewBuilder private var statusPill: some View {
+        if host.status != .reachable {
+            let color = host.status == .stale ? Theme.warning : Theme.textMuted
+            Text(host.status.rawValue.capitalized)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(color)
+                .fixedSize()
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(color.opacity(0.14), in: Capsule())
+        }
     }
 
-    private var subtitle: String {
-        let model = HardwareSilhouetteView.displayName(for: host)
-        return [
-            model == host.displayName ? nil : model,
-            host.hardware.chip,
-            host.hardware.cores.map { "\($0)c" },
-            host.hardware.totalMemoryGB.map { String(format: "%.0f GB", $0) },
-        ].compactMap(\.self).joined(separator: " · ")
-    }
-
-    private func gb(_ used: Double?, _ total: Double?) -> String? {
-        guard let used,
-              let total
-        else { return nil
-        }; return String(format: "%.1f / %.0f GB", used, total)
+    private var memoryDetail: String? {
+        guard let used = host.memory.usedGB, let total = host.memory.totalGB else { return nil }
+        return String(format: "%.1f / %.0f GB", used, total)
     }
 }
 
-private struct MetricColumn: View {
+private struct MetricCell: View {
     let title: String
-    let value: Double?
+    let percent: Double?
     let detail: String?
-    let warning: Bool
+
     var body: some View {
+        let tone = UtilizationTone(percent: percent)
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(value.map { "\($0, specifier: "%.0f")%" } ?? "—")
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(warning ? .orange : .primary)
-            Text(detail ?? "—").font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary)
-                .lineLimit(1)
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.08))
-                    Capsule().fill(warning ? Color.orange : Color.accentColor)
-                        .frame(width: geometry.size.width * CGFloat(min(
-                            1,
-                            max(0, (value ?? 0) / 100)
-                        )))
-                }
+            HStack(spacing: 6) {
+                Text(percentText)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(tone.textColor)
+                    .frame(width: 34, alignment: .leading)
+                MicroBar(fraction: (percent ?? 0) / 100, color: tone.barColor)
             }
-            .frame(width: 66, height: 3.5)
+            Text(detail ?? "—")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
         }
-        .frame(width: 74, alignment: .leading)
+        .frame(width: PanelColumns.metric, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue([percentText, detail].compactMap(\.self).joined(separator: ", "))
+    }
+
+    private var percentText: String {
+        percent.map { String(format: "%.0f%%", $0) } ?? "—"
+    }
+}
+
+private struct MicroBar: View {
+    let fraction: Double
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Theme.hairline
+                color.frame(width: geometry.size.width * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: 4)
+        .clipShape(RoundedRectangle(cornerRadius: 1))
+    }
+}
+
+private struct AlertBadge: View {
+    let alerts: [HostAlert]
+
+    var body: some View {
+        if !alerts.isEmpty {
+            let color = alerts.contains { $0.status == "CRITICAL" }
+                ? Theme.critical : Theme.warning
+            Text("\(alerts.count)")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(color)
+                .fixedSize()
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(color.opacity(0.16), in: Capsule())
+                .accessibilityLabel("\(alerts.count) alerts")
+        }
     }
 }
