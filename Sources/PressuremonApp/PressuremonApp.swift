@@ -4,10 +4,11 @@ import PressuremonKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var sizeObserver: AnyCancellable?
+    private var globalClickMonitor: Any?
     private let model = AppModel()
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -19,7 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePopover)
         popover = NSPopover()
-        popover.behavior = .transient
+        popover.behavior = .applicationDefined
+        popover.delegate = self
         popover.appearance = NSAppearance(named: .darkAqua)
         let controller = NSHostingController(rootView: RootView(model: model))
         controller.sizingOptions = []
@@ -36,8 +38,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     width: size.width, height: min(size.height, available)
                 )
             }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleResignActive),
+            name: NSApplication.didResignActiveNotification,
+            object: NSApp
+        )
         model.setTimer()
         Task { await model.refresh() }
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        removeGlobalClickMonitor()
+    }
+
+    func popoverDidShow(_: Notification) {
+        installGlobalClickMonitor()
+        model.handlePopoverOpened()
+    }
+
+    func popoverDidClose(_: Notification) {
+        removeGlobalClickMonitor()
+        model.handlePopoverClosed()
     }
 
     private static func onboardingSize(for phase: OnboardingState.Phase) -> NSSize {
@@ -53,11 +75,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            NSApp.activate()
             popover.show(
                 relativeTo: button.bounds,
                 of: button,
                 preferredEdge: .minY
             )
+            popover.contentViewController?.view.window?.makeKey()
+        }
+    }
+
+    @objc private func handleResignActive() {
+        closePopoverIfShown()
+    }
+
+    private func closePopoverIfShown() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+    }
+
+    private func installGlobalClickMonitor() {
+        removeGlobalClickMonitor()
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.closePopoverIfShown()
+            }
+        }
+    }
+
+    private func removeGlobalClickMonitor() {
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalClickMonitor = nil
         }
     }
 }

@@ -3,38 +3,74 @@ import Foundation
 public actor DiscoveryService {
     public static let localURL = URL(string: "http://127.0.0.1:19999")!
 
+    public static func discoverySession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 5
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration)
+    }
+
     private let client: NetdataClient
     private let bridge: BloodCoreBridge
+
+    nonisolated var probeSession: URLSession {
+        client.session
+    }
+
     public init(
-        client: NetdataClient = .init(),
+        client: NetdataClient = .init(session: DiscoveryService.discoverySession()),
         bridge: BloodCoreBridge = .init()
     ) {
         self.client = client
         self.bridge = bridge
     }
 
-    public func discover() async throws -> [DiscoveryCandidate] {
+    public nonisolated func discover() async throws -> [DiscoveryCandidate] {
         async let local = probeLocal()
         async let tailscale = probeTailscale()
         return try await rank([local].compactMap(\.self) + tailscale.candidates)
     }
 
-    public func probeLocal() async -> DiscoveryCandidate? {
+    public nonisolated func probeLocal() async -> DiscoveryCandidate? {
         await probe([Self.localURL]).first
     }
 
-    public func probeTailscale() async -> TailscaleProbeResult {
-        guard let peers = readTailscalePeers() else {
+    public nonisolated func probeTailscale() async -> TailscaleProbeResult {
+        await probeTailscale { _ in }
+    }
+
+    public nonisolated func probeTailscale(
+        onCandidate: @escaping @Sendable (DiscoveryCandidate) async -> Void
+    ) async -> TailscaleProbeResult {
+        guard let peers = await readTailscalePeers() else {
             return TailscaleProbeResult(candidates: [], isAvailable: false)
         }
         let urls = peers.filter(\.isOnline).flatMap { peer -> [URL] in
             guard let host = peer.dnsName ?? peer.ipAddress else { return [] }
             return ["https://\(host):19998", "http://\(host):19999"].compactMap(URL.init)
         }
-        return await TailscaleProbeResult(candidates: probe(Set(urls)), isAvailable: true)
+        return await TailscaleProbeResult(
+            candidates: collectProbe(Set(urls), onCandidate: onCandidate),
+            isAvailable: true
+        )
     }
 
-    public func probe(_ urls: Set<URL>) async -> [DiscoveryCandidate] {
+    public nonisolated func probe(_ urls: Set<URL>) async -> [DiscoveryCandidate] {
+        await collectProbe(urls) { _ in }
+    }
+
+    public nonisolated func probe(
+        _ urls: Set<URL>,
+        onCandidate: @Sendable (DiscoveryCandidate) async -> Void
+    ) async {
+        _ = await collectProbe(urls, onCandidate: onCandidate)
+    }
+
+    private nonisolated func collectProbe(
+        _ urls: Set<URL>,
+        onCandidate: @Sendable (DiscoveryCandidate) async -> Void
+    ) async -> [DiscoveryCandidate] {
         await withTaskGroup(of: DiscoveryCandidate?.self) { group in
             for url in urls {
                 group.addTask {
@@ -45,7 +81,9 @@ public actor DiscoveryService {
             }
             var candidates: [DiscoveryCandidate] = []
             for await case let candidate? in group {
+                guard !Task.isCancelled else { break }
                 candidates.append(candidate)
+                await onCandidate(candidate)
             }
             return candidates
         }
@@ -72,11 +110,12 @@ public actor DiscoveryService {
         }
     }
 
-    public func tailscalePeers() -> [TailscalePeer] {
-        readTailscalePeers() ?? []
+    public nonisolated func tailscalePeers() async -> [TailscalePeer] {
+        await readTailscalePeers() ?? []
     }
 
-    private func readTailscalePeers() -> [TailscalePeer]? {
+    private nonisolated func readTailscalePeers() async -> [TailscalePeer]? {
+        guard !Task.isCancelled else { return nil }
         let paths = [
             "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
             "/opt/homebrew/bin/tailscale",
@@ -86,17 +125,7 @@ public actor DiscoveryService {
         guard let executable = paths.first(where: { FileManager.default.isExecutableFile(
             atPath: $0
         ) }) else { return nil }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["status", "--json"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        do {
-            try process.run()
-        } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0,
+        guard let data = await runTailscaleStatus(at: executable),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
         var peers: [TailscalePeer] = []
@@ -118,7 +147,38 @@ public actor DiscoveryService {
         }
     }
 
-    private func decodePeers(_ value: [String: Any]) -> [TailscalePeer] {
+    private nonisolated func runTailscaleStatus(at executable: String) async -> Data? {
+        let cancellation = ProcessCancellation()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: executable)
+                    process.arguments = ["status", "--json"]
+                    let pipe = Pipe()
+                    process.standardOutput = pipe
+                    process.standardError = FileHandle.nullDevice
+                    guard cancellation.start(process) else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let data = try? pipe.fileHandleForReading.readToEnd()
+                    try? pipe.fileHandleForReading.close()
+                    process.waitUntilExit()
+                    cancellation.finish()
+                    guard process.terminationStatus == 0, !cancellation.isCancelled else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: data)
+                }
+            }
+        } onCancel: {
+            cancellation.cancel()
+        }
+    }
+
+    private nonisolated func decodePeers(_ value: [String: Any]) -> [TailscalePeer] {
         let host = value["HostName"] as? String ?? ""
         let dns = (value["DNSName"] as? String)?
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -131,6 +191,49 @@ public actor DiscoveryService {
             ipAddress: ips.first,
             isOnline: online
         )]
+    }
+}
+
+private final class ProcessCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func start(_ process: Process) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled else { return false }
+        self.process = process
+        do {
+            try process.run()
+            return true
+        } catch {
+            self.process = nil
+            return false
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let running = process
+        process = nil
+        lock.unlock()
+        if let running, running.isRunning {
+            running.terminate()
+        }
+    }
+
+    func finish() {
+        lock.lock()
+        process = nil
+        lock.unlock()
     }
 }
 
