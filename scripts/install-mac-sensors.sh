@@ -5,6 +5,87 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 source_dir="$script_dir/../Tools/apple-silicon-sensors"
 binary="$source_dir/apple-silicon-sensors.plugin"
 
+update_netdata_conf_script='
+set -eu
+config=$1
+target_group=${2:-}
+config_dir=$(dirname -- "$config")
+if [ -L "$config" ] || [ -d "$config" ]; then
+    printf "%s\n" "refusing to replace non-file: $config" >&2
+    exit 1
+fi
+if [ -e "$config" ]; then
+    mode=$(stat -f "%Lp" "$config")
+    owner=$(stat -f "%Su" "$config")
+    group=$(stat -f "%Sg" "$config")
+else
+    mode=0644
+    owner=$(id -un)
+    group=$(id -gn)
+    if [ -n "$target_group" ]; then
+        owner=root
+        group=$target_group
+    fi
+fi
+
+tmp=$(mktemp "$config_dir/.netdata.conf.XXXXXX")
+trap "rm -f \"\$tmp\"" EXIT INT TERM
+if [ -e "$config" ]; then
+    awk "
+        function is_header(line) {
+            return line ~ /^[[:space:]]*\[[^][]+\][[:space:]]*\$/
+        }
+        function is_target(line) {
+            return line ~ /^[[:space:]]*\[plugin:apple-silicon-sensors\][[:space:]]*\$/
+        }
+        function is_update(line) {
+            return line ~ /^[[:space:]]*#?[[:space:]]*update[[:space:]]+every[[:space:]]*=/
+        }
+        {
+            if (is_header(\$0)) {
+                if (in_target && !found_update) {
+                    print \"\tupdate every = 5\"
+                }
+                in_target = is_target(\$0)
+                if (in_target) {
+                    found_section = 1
+                    found_update = 0
+                }
+            }
+            if (in_target && is_update(\$0)) {
+                if (!found_update) {
+                    print \"\tupdate every = 5\"
+                }
+                found_update = 1
+                next
+            }
+            print \$0
+            last_line = \$0
+        }
+        END {
+            if (in_target && !found_update) {
+                print \"\tupdate every = 5\"
+            }
+            if (!found_section) {
+                if (NR > 0 && last_line != \"\") {
+                    print \"\"
+                }
+                print \"[plugin:apple-silicon-sensors]\"
+                print \"\tupdate every = 5\"
+            }
+        }
+    " "$config" > "$tmp"
+else
+    printf "[plugin:apple-silicon-sensors]\n\tupdate every = 5\n" > "$tmp"
+fi
+chmod "$mode" "$tmp"
+if [ -n "$target_group" ]; then
+    chown "$owner:$group" "$tmp"
+fi
+mv -f "$tmp" "$config"
+trap - EXIT INT TERM
+'
+
 make -C "$source_dir" apple-silicon-sensors.plugin
 
 if [ "${1:-}" = "--build-only" ]; then
@@ -118,6 +199,19 @@ case "$install_kind" in
     *)
         printf '%s\n' 'could not find a Netdata installation' >&2
         exit 1
+        ;;
+esac
+
+case "$install_kind" in
+    static)
+        sh -c "$update_netdata_conf_script" _ "$static_etc/netdata.conf" "$group"
+        ;;
+    homebrew)
+        if [ "$(id -u)" -eq 0 ]; then
+            sudo -u "$owner_user" sh -c "$update_netdata_conf_script" _ "$homebrew_etc/netdata.conf"
+        else
+            sh -c "$update_netdata_conf_script" _ "$homebrew_etc/netdata.conf"
+        fi
         ;;
 esac
 
