@@ -206,8 +206,16 @@ public struct HostProcess: Codable, Sendable, Equatable, Identifiable {
 
 public struct Sparkline: Codable, Sendable, Equatable {
     public var values: [Double]
-    public init(values: [Double] = []) {
+    public var timestamps: [Double]?
+    public var windowStart: Double?
+    public var windowEnd: Double?
+    public init(values: [Double] = [], timestamps: [Double]? = nil,
+                windowStart: Double? = nil, windowEnd: Double? = nil)
+    {
         self.values = values
+        self.timestamps = timestamps
+        self.windowStart = windowStart
+        self.windowEnd = windowEnd
     }
 }
 

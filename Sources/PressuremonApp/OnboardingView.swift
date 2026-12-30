@@ -151,7 +151,10 @@ private struct FleetReadyView: View {
 
     private var sourceMenu: some View {
         Menu {
-            Picker("Netdata server", selection: $model.setupState.selectedCandidateID) {
+            Picker("Netdata server", selection: Binding(
+                get: { model.setupState.selectedCandidateID },
+                set: { model.selectCandidate($0) }
+            )) {
                 ForEach(model.setupState.candidates) { candidate in
                     Button {} label: {
                         Text(candidate.displayTitle)

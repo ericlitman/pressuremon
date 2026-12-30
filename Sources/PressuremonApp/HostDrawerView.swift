@@ -19,7 +19,7 @@ struct HostDrawerView: View {
             if !host.alerts.isEmpty {
                 alerts
             }
-            CPUHistoryView(values: drilldown?.sparkline.values ?? [])
+            CPUHistoryView(sparkline: drilldown?.sparkline ?? Sparkline())
             SensorStrip(sensors: host.sensors)
             ProcessTable(processes: drilldown?.processes ?? [], sort: $processSort)
             HStack(spacing: 8) {
@@ -205,7 +205,7 @@ private struct ProcessTable: View {
 }
 
 private struct CPUHistoryView: View {
-    let values: [Double]
+    let sparkline: Sparkline
 
     var body: some View {
         VStack(spacing: 6) {
@@ -242,6 +242,17 @@ private struct CPUHistoryView: View {
         }
     }
 
+    private var values: [Double] {
+        sparkline.values
+    }
+
+    private func position(of index: Int) -> Double {
+        guard let timestamps = sparkline.timestamps, timestamps.count == values.count,
+              let start = sparkline.windowStart, let end = sparkline.windowEnd, start < end
+        else { return values.count > 1 ? Double(index) / Double(values.count - 1) : 1 }
+        return min(max((timestamps[index] - start) / (end - start), 0), 1)
+    }
+
     private var ceiling: Double {
         let peak = values.max() ?? 0
         return [10, 20, 40, 60, 80].first { $0 >= peak * 1.12 } ?? 100
@@ -256,16 +267,21 @@ private struct CPUHistoryView: View {
                     with: .color(Theme.hairline)
                 )
             }
-            guard values.count > 1 else { return }
             let points = values.enumerated().map { index, value in
-                CGPoint(x: size.width * CGFloat(index) / CGFloat(values.count - 1),
+                CGPoint(x: size.width * position(of: index),
                         y: size.height * (1 - value / ceiling))
+            }
+            guard let first = points.first, let last = points.last else { return }
+            guard points.count > 1 else {
+                let dot = CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4)
+                context.fill(Path(ellipseIn: dot), with: .color(Theme.bar))
+                return
             }
             var line = Path()
             line.addLines(points)
             var area = line
-            area.addLine(to: CGPoint(x: size.width, y: size.height))
-            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.addLine(to: CGPoint(x: last.x, y: size.height))
+            area.addLine(to: CGPoint(x: first.x, y: size.height))
             area.closeSubpath()
             context.fill(area, with: .color(Theme.bar.opacity(0.14)))
             context.stroke(line, with: .color(Theme.bar), lineWidth: 1.5)

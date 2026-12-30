@@ -81,18 +81,18 @@ public struct NetdataClient: Sendable {
     public func fetchDrilldown(parent: URL, host: HostTelemetry) async throws -> HostDrilldown {
         async let sparklineData = get(dataURL(parent: parent, context: "system.cpu", node: host.id,
                                               groupBy: "dimension", after: -1800, points: 30))
-        let sparkline = try await sparklineData
+        let sparkline = try await jsonObject(sparklineData)
         let optionalData = try await fetchOptionalDrilldownData(parent: parent, host: host)
         let envelope = try JSONSerialization.data(withJSONObject: [
             "mg": host.id,
-            "sparkline_json": jsonObject(sparkline),
+            "sparkline_json": sparkline,
             "app_cpu_json": jsonObject(optionalData[0]),
             "app_mem_json": jsonObject(optionalData[1]),
             "app_uptime_json": jsonObject(optionalData[2]),
         ])
         let normalized = try bridge.parseDrilldown(envelope)
         let drilldown = try JSONDecoder().decode(DrilldownOutput.self, from: normalized)
-        return HostDrilldown(sparkline: Sparkline(values: drilldown.sparkline),
+        return HostDrilldown(sparkline: Sparkline(values: drilldown.sparkline, response: sparkline),
                              processes: drilldown.processes)
     }
 
@@ -100,7 +100,7 @@ public struct NetdataClient: Sendable {
         let data = try await get(url.appending(path: "api/v2/nodes"))
         let nodes = try parseNodes(data)
         let parent = nodes.first { $0.labels["_is_parent"] == "true" }
-        let server = nodes.first { $0.isServer(at: url) } ?? parent
+        let server = parent ?? nodes.first { $0.isServer(at: url) }
             ?? (nodes.count == 1 ? nodes.first : nil)
         return NodeSummary(isParent: parent != nil,
                            reachableHostCount: nodes.filter { $0.state == "reachable" }.count,
@@ -329,6 +329,27 @@ private extension NetdataClient {
         }
         components.queryItems = query
         return components.url!
+    }
+}
+
+private extension Sparkline {
+    init(values: [Double], response: [String: Any]) {
+        let chart = response["result"] as? [String: Any] ?? response
+        let labels = chart["labels"] as? [String] ?? []
+        let rows = chart["data"] as? [[Any]] ?? []
+        let timestamps = rows.filter { row in
+            row.indices.dropFirst().contains { index in
+                let isTime = labels.indices.contains(index) && labels[index] == "time"
+                let sample = (row[index] as? [Any])?.first ?? row[index]
+                return !isTime && sample is NSNumber
+            }
+        }
+        .map { ($0.first as? NSNumber)?.doubleValue ?? 0 }
+        .sorted()
+        let view = response["view"] as? [String: Any]
+        let end = (view?["before"] as? NSNumber)?.doubleValue ?? timestamps.last
+        let start = (view?["after"] as? NSNumber)?.doubleValue ?? end.map { $0 - 1800 }
+        self.init(values: values, timestamps: timestamps, windowStart: start, windowEnd: end)
     }
 }
 

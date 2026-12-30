@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import SystemConfiguration
 
 struct NodeRecord: Decodable, Sendable {
@@ -30,7 +31,9 @@ extension NodeRecord {
     func isServer(at url: URL) -> Bool {
         let address = url.isLoopback
             ? SCDynamicStoreCopyLocalHostName(nil) as String? : url.host
-        guard let address, let shortName = address.split(separator: ".").first else { return false }
+        guard let address, IPv4Address(address) == nil, IPv6Address(address) == nil,
+              let shortName = address.split(separator: ".").first
+        else { return false }
         return nodeName.split(separator: ".").first?.lowercased() == shortName.lowercased()
     }
 }
@@ -76,7 +79,7 @@ public extension DiscoveryCandidate {
     }
 }
 
-private extension URL {
+extension URL {
     var isLoopback: Bool {
         ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host?.lowercased())
     }

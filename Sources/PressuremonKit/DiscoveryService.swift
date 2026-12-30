@@ -1,6 +1,8 @@
 import Foundation
 
 public actor DiscoveryService {
+    public static let localURL = URL(string: "http://127.0.0.1:19999")!
+
     private let client: NetdataClient
     private let bridge: BloodCoreBridge
     public init(
@@ -18,7 +20,7 @@ public actor DiscoveryService {
     }
 
     public func probeLocal() async -> DiscoveryCandidate? {
-        await probe([URL(string: "http://127.0.0.1:19999")!]).first
+        await probe([Self.localURL]).first
     }
 
     public func probeTailscale() async -> TailscaleProbeResult {
@@ -32,12 +34,12 @@ public actor DiscoveryService {
         return await TailscaleProbeResult(candidates: probe(Set(urls)), isAvailable: true)
     }
 
-    private func probe(_ urls: Set<URL>) async -> [DiscoveryCandidate] {
+    public func probe(_ urls: Set<URL>) async -> [DiscoveryCandidate] {
         await withTaskGroup(of: DiscoveryCandidate?.self) { group in
             for url in urls {
                 group.addTask {
-                    guard let summary = try? await self.client.nodeSummary(at: url)
-                    else { return nil }
+                    guard let summary = try? await self.client.nodeSummary(at: url),
+                          !summary.discoveredHosts.isEmpty else { return nil }
                     return DiscoveryCandidate(baseURL: url, summary: summary)
                 }
             }

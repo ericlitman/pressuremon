@@ -38,8 +38,12 @@ public enum NetdataURLParser {
         guard let host = components.host, !host.isEmpty,
               !host.contains(where: \.isWhitespace)
         else { return .failure(.invalidAddress) }
-        if !hasScheme, components.port == nil {
-            components.port = 19999
+        if !hasScheme {
+            if components.port == nil {
+                components.port = 19999
+            } else if components.port != 19999, components.url?.isLoopback == false {
+                components.scheme = "https"
+            }
         }
         return components.url.map(Result.success) ?? .failure(.invalidAddress)
     }

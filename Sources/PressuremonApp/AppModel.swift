@@ -25,6 +25,7 @@ final class AppModel: ObservableObject {
     private var drilldownTasks: [String: Task<Void, Never>] = [:]
     private var drilldownTokens: [String: UUID] = [:]
     private var manualProbeTask: Task<Void, Never>?
+    private var userSelectedCandidate = false
 
     init() {
         let store = PreferencesStore()
@@ -241,11 +242,26 @@ extension AppModel {
         setupState.localProbe = .probing
         setupState.tailscaleProbe = .probing
         setupState.discoveryFinished = false
+        userSelectedCandidate = false
+        async let saved: Void = probeSaved(generation: generation)
         async let local: Void = probeLocal(generation: generation)
         async let tailscale: Void = probeTailscale(generation: generation)
-        _ = await (local, tailscale)
+        _ = await (saved, local, tailscale)
         guard isCurrent(generation) else { return }
         setupState.discoveryFinished = true
+    }
+
+    func selectCandidate(_ id: String?) {
+        userSelectedCandidate = true
+        setupState.selectedCandidateID = id
+    }
+
+    private func probeSaved(generation: Int) async {
+        guard let saved = preferences.selectedParentURL,
+              saved != DiscoveryService.localURL else { return }
+        let candidates = await discovery.probe([saved])
+        guard isCurrent(generation) else { return }
+        mergeDiscovered(candidates)
     }
 
     private func probeLocal(generation: Int) async {
@@ -282,8 +298,9 @@ extension AppModel {
             lastError = error.localizedDescription
             return
         }
-        if selectedCandidate == nil, let first = setupState.candidates.first {
-            setupState.selectedCandidateID = first.id
+        if !userSelectedCandidate {
+            let saved = setupState.candidates.first { $0.baseURL == preferences.selectedParentURL }
+            setupState.selectedCandidateID = (saved ?? setupState.candidates.first)?.id
         }
         if setupState.phase == .discovering {
             setupState.phase = .ready
@@ -312,13 +329,15 @@ extension AppModel {
             let summary = try? await client.nodeSummary(at: url)
             guard !Task.isCancelled else { return }
             setupState.isProbingManual = false
-            if let summary {
-                setupState.manualProbedCandidate = DiscoveryCandidate(
-                    baseURL: url, summary: summary
-                )
-            } else {
+            guard let summary else {
                 setupState.manualError = "Can’t reach Netdata at \(url.absoluteString)."
+                return
             }
+            guard !summary.discoveredHosts.isEmpty else {
+                setupState.manualError = "No hosts found on Netdata at \(url.absoluteString)."
+                return
+            }
+            setupState.manualProbedCandidate = DiscoveryCandidate(baseURL: url, summary: summary)
         }
     }
 
@@ -326,7 +345,7 @@ extension AppModel {
         guard let candidate = setupState.manualProbedCandidate else { return }
         setupState.candidates.removeAll { $0.id == candidate.id }
         setupState.candidates.append(candidate)
-        setupState.selectedCandidateID = candidate.id
+        selectCandidate(candidate.id)
         setupState.manualURL = ""
         backFromManual()
     }
