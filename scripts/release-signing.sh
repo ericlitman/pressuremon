@@ -3,33 +3,7 @@ set -euo pipefail
 umask 077
 root=$(cd "$(dirname "$0")/.." && pwd)
 
-emit() {
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then
-        cat >> "$GITHUB_OUTPUT"
-    else
-        cat
-    fi
-}
-
 case "${1:-}" in
-version)
-    values=$(python3 - <<'PY'
-import os
-import re
-
-tag = os.environ.get("INPUT_VERSION") or os.environ.get("RELEASE_TAG")
-if not tag and os.environ.get("GITHUB_REF_TYPE") == "tag":
-    tag = os.environ.get("GITHUB_REF_NAME")
-version = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)", tag or "")
-if not version:
-    raise SystemExit(f"Expected vMAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH, got {tag!r}")
-print(f"MARKETING_VERSION={version[1]}")
-print(f"CURRENT_PROJECT_VERSION={version[1]}")
-print(f"RELEASE_TAG=v{version[1]}")
-PY
-    )
-    printf '%s\n' "$values" | emit
-    ;;
 write-plist)
     python3 - "$root/Core/pressuremon-core/package.blood" "${2:?missing Info.plist path}" <<'PY'
 import base64
@@ -47,7 +21,6 @@ if release_build not in ("0", "1"):
     raise SystemExit(f"RELEASE_BUILD must be 0 or 1, got {release_build!r}")
 release = release_build == "1"
 version = os.environ.get("MARKETING_VERSION") or ""
-build = os.environ.get("CURRENT_PROJECT_VERSION") or ""
 feed = os.environ.get("SPARKLE_FEED_URL") or ""
 key = os.environ.get("SPARKLE_PUBLIC_ED_KEY") or ""
 
@@ -56,13 +29,8 @@ if release:
         raise SystemExit("A release build requires a SIGN_IDENTITY other than ad-hoc")
 else:
     version = version or re.search(r'version: "([^"]+)"', package.read_text())[1]
-    build = build or "1"
-if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
     raise SystemExit(f"MARKETING_VERSION must be MAJOR.MINOR.PATCH, got {version!r}")
-if not re.fullmatch(r"[1-9][0-9]*|[0-9]+\.[0-9]+\.[0-9]+", build):
-    raise SystemExit(
-        f"CURRENT_PROJECT_VERSION must be a positive integer or MAJOR.MINOR.PATCH, got {build!r}"
-    )
 
 info = {
     "CFBundleExecutable": "Pressuremon",
@@ -71,7 +39,7 @@ info = {
     "CFBundleName": "Pressuremon",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": version,
-    "CFBundleVersion": build,
+    "CFBundleVersion": version,
     "LSUIElement": True,
     "LSMinimumSystemVersion": "15.0",
     "NSAppTransportSecurity": {
@@ -129,7 +97,7 @@ setup-keychain)
         echo "Expected exactly one Developer ID Application identity for $APPLE_TEAM_ID" >&2
         exit 1
     fi
-    printf 'SIGN_IDENTITY=%s\nKEYCHAIN_PATH=%s\n' "$identity" "$keychain" | emit
+    printf 'SIGN_IDENTITY=%s\n' "$identity" >> "${GITHUB_OUTPUT:-/dev/stdout}"
     ;;
 verify-appcast)
     shift
@@ -234,7 +202,7 @@ cleanup)
     exit "$status"
     ;;
 *)
-    echo "usage: $0 version|write-plist|setup-keychain|verify-appcast|cleanup" >&2
+    echo "usage: $0 write-plist|setup-keychain|verify-appcast|cleanup" >&2
     exit 2
     ;;
 esac

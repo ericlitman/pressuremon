@@ -21,25 +21,18 @@ struct NotificationSettingsView: View {
         }
         .padding(.horizontal, 12).frame(minHeight: 38)
         if model.isNotificationMonitoringActive, !model.activeMutedNotifications.isEmpty {
-            ViewThatFits(in: .vertical) {
-                mutedPills
-                ScrollView { mutedPills }.frame(maxHeight: 50)
-            }
-        }
-    }
-
-    private var mutedPills: some View {
-        FlowLayout(spacing: 6) {
-            ForEach(model.activeMutedNotifications) { item in
-                MutedPill(
-                    title: "\(model.displayName(forMuted: item)) \(item.key.metric.displayName)"
-                ) {
-                    model.unmuteNotification(item.key)
+            FlowLayout(spacing: 6) {
+                ForEach(model.activeMutedNotifications) { item in
+                    MutedPill(
+                        title: "\(model.displayName(forMuted: item)) \(item.key.metric.displayName)"
+                    ) {
+                        model.unmuteNotification(item.key)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.bottom, 10)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.bottom, 10)
     }
 }
 

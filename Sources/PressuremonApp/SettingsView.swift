@@ -18,10 +18,10 @@ struct SettingsView: View {
                 if model.setupState.phase == .manual {
                     ManualConnectView(model: model, showBackButton: false, useSettingsStyle: true)
                 } else {
-                    serverSection
-                    hostsSection
-                    appSection
-                        .layoutPriority(1)
+                    ViewThatFits(in: .vertical) {
+                        settingsSections
+                        ScrollView { settingsSections }
+                    }
                 }
             }
             .padding(16)
@@ -56,6 +56,14 @@ struct SettingsView: View {
         .padding(.leading, 8).padding(.trailing, 14)
         .frame(height: 42)
         .overlay(alignment: .bottom) { Theme.hairline.frame(height: 1) }
+    }
+
+    private var settingsSections: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            serverSection
+            hostsSection
+            appSection
+        }
     }
 
     private var serverSection: some View {
@@ -192,7 +200,7 @@ struct SettingsView: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, idealHeight: 110, maxHeight: .infinity)
             .settingsCard()
         }
     }
@@ -385,15 +393,4 @@ private enum SocialIconPaths {
     7.995 15.996 9.783 16 11.992 c 16.004 14.201 14.217 15.995 12.008 16 c 10.947 16.002 \
     9.929 15.583 9.177 14.834 c 8.425 14.085 8.002 13.069 8 12.008 c h
     """
-}
-
-extension View {
-    func settingsCard() -> some View {
-        background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Theme.hairline, lineWidth: 1)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
 }

@@ -43,6 +43,17 @@ enum UtilizationTone {
     }
 }
 
+extension View {
+    func settingsCard() -> some View {
+        background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Theme.hairline, lineWidth: 1)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
 private extension Color {
     init(hex: UInt32) {
         self.init(

@@ -7,71 +7,33 @@ private let validKey = Data(repeating: 7, count: 32).base64EncodedString()
 
 struct UpdatePolicyTests {
     struct Configuration {
-        var isBundledApp = true
         var feedURL: String? = "https://example.com/appcast.xml"
         var publicEDKey: String? = validKey
-        var requireHTTPS = true
         var expected = false
     }
 
     @Test(arguments: [
         Configuration(expected: true),
-        Configuration(requireHTTPS: false, expected: true),
-        Configuration(isBundledApp: false),
         Configuration(feedURL: nil),
         Configuration(feedURL: ""),
         Configuration(feedURL: "https://"),
         Configuration(feedURL: "ftp://example.com/appcast.xml"),
-        Configuration(feedURL: "http://localhost:8080/appcast.xml"),
-        Configuration(feedURL: "http://127.0.0.1:8080/appcast.xml"),
-        Configuration(feedURL: "http://[::1]:8080/appcast.xml"),
-        Configuration(
-            feedURL: "http://LOCALHOST:8080/appcast.xml", requireHTTPS: false, expected: true
-        ),
-        Configuration(
-            feedURL: "http://127.0.0.1:8080/appcast.xml", requireHTTPS: false, expected: true
-        ),
-        Configuration(
-            feedURL: "http://[::1]:8080/appcast.xml", requireHTTPS: false, expected: true
-        ),
+        Configuration(feedURL: "https://example.com/app cast.xml"),
+        Configuration(feedURL: "http://LOCALHOST:8080/appcast.xml", expected: true),
+        Configuration(feedURL: "http://127.0.0.1:8080/appcast.xml", expected: true),
+        Configuration(feedURL: "http://[::1]:8080/appcast.xml", expected: true),
         Configuration(feedURL: "http://studio2.tail062eee.ts.net/appcast.xml"),
-        Configuration(
-            feedURL: "http://studio2.tail062eee.ts.net/appcast.xml", requireHTTPS: false
-        ),
         Configuration(publicEDKey: nil),
         Configuration(publicEDKey: ""),
         Configuration(publicEDKey: "not base64!"),
         Configuration(publicEDKey: Data(repeating: 7, count: 16).base64EncodedString()),
         Configuration(publicEDKey: Data(repeating: 7, count: 33).base64EncodedString()),
     ])
-    func requiresBundleAllowedFeedAndKey(_ configuration: Configuration) {
+    func requiresAllowedFeedAndKey(_ configuration: Configuration) {
         #expect(UpdatePolicy.isConfigured(
-            isBundledApp: configuration.isBundledApp,
             feedURL: configuration.feedURL,
-            publicEDKey: configuration.publicEDKey,
-            requireHTTPS: configuration.requireHTTPS
+            publicEDKey: configuration.publicEDKey
         ) == configuration.expected)
-    }
-
-    struct Version {
-        var short: String?
-        var build: String?
-        var expected: String
-    }
-
-    @Test(arguments: [
-        Version(short: "1.2.3", build: "45", expected: "1.2.3 (45)"),
-        Version(short: "1.2.3", build: "1.2.3", expected: "1.2.3"),
-        Version(short: "1.2.3", expected: "1.2.3"),
-        Version(short: "1.2.3", build: " ", expected: "1.2.3"),
-        Version(build: "45", expected: "45"),
-        Version(expected: ""),
-        Version(short: "", build: "", expected: ""),
-    ])
-    func formatsVersion(_ version: Version) {
-        #expect(UpdatePolicy.formattedVersion(
-            shortVersion: version.short, buildVersion: version.build
-        ) == version.expected)
     }
 }
 
@@ -79,35 +41,9 @@ struct ReleaseSigningTests {
     private static let repository = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    @Test(arguments: [
-        ["GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1.2.3"],
-        ["RELEASE_TAG": "v1.2.3"],
-        ["INPUT_VERSION": "1.2.3", "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "main"],
-    ])
-    func resolvesVersion(environment: [String: String]) throws {
-        let result = try runScript(["version"], environment)
-        #expect(result.status == 0)
-        #expect(result.output == """
-        MARKETING_VERSION=1.2.3
-        CURRENT_PROJECT_VERSION=1.2.3
-        RELEASE_TAG=v1.2.3
-
-        """)
-    }
-
-    @Test(arguments: [
-        ["INPUT_VERSION": "1.2"],
-        ["RELEASE_TAG": "v1.2.3-beta"],
-        ["GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "v1.2.3"],
-    ])
-    func rejectsInvalidVersion(environment: [String: String]) throws {
-        #expect(try runScript(["version"], environment).status != 0)
-    }
-
     private static let release = [
         "RELEASE_BUILD": "1",
         "MARKETING_VERSION": "1.2.3",
-        "CURRENT_PROJECT_VERSION": "1.2.3",
         "SPARKLE_FEED_URL": "https://example.com/appcast.xml?a=1&b=2",
         "SPARKLE_PUBLIC_ED_KEY": validKey,
         "SIGN_IDENTITY": "Developer ID Application: Example (ABCDE12345)",
@@ -122,7 +58,7 @@ struct ReleaseSigningTests {
             ), encoding: .utf8
         )
         #expect(package.contains("version: \"\(version)\""))
-        #expect(plist["CFBundleVersion"] as? String == "1")
+        #expect(plist["CFBundleVersion"] as? String == version)
         #expect(!plist.keys.contains { $0.hasPrefix("SU") })
     }
 
@@ -136,10 +72,13 @@ struct ReleaseSigningTests {
         #expect(plist["SUEnableAutomaticChecks"] as? Bool == true)
     }
 
-    @Test func releasePlistCarriesSparkleAndTransportSecurity() throws {
-        let plist = try #require(try writePlist(Self.release))
-        #expect(plist["CFBundleShortVersionString"] as? String == "1.2.3")
-        #expect(plist["CFBundleVersion"] as? String == "1.2.3")
+    @Test(arguments: ["0.1.0", "10.20.30"])
+    func releasePlistCarriesSparkleAndTransportSecurity(version: String) throws {
+        let plist = try #require(
+            try writePlist(Self.release.merging(["MARKETING_VERSION": version]) { $1 })
+        )
+        #expect(plist["CFBundleShortVersionString"] as? String == version)
+        #expect(plist["CFBundleVersion"] as? String == version)
         #expect(plist["SUFeedURL"] as? String == Self.release["SPARKLE_FEED_URL"])
         #expect(plist["SUPublicEDKey"] as? String == validKey)
         #expect(plist["SUEnableAutomaticChecks"] as? Bool == true)
@@ -160,12 +99,9 @@ struct ReleaseSigningTests {
         ["SPARKLE_PUBLIC_ED_KEY": validKey],
         ["SPARKLE_FEED_URL": "http://host.ts.net/a.xml", "SPARKLE_PUBLIC_ED_KEY": validKey],
         ["MARKETING_VERSION": "1.2"],
-        ["CURRENT_PROJECT_VERSION": "0"],
-        ["CURRENT_PROJECT_VERSION": "0.0"],
-        ["CURRENT_PROJECT_VERSION": "1.2"],
-        ["CURRENT_PROJECT_VERSION": "abc"],
+        ["MARKETING_VERSION": "01.2.3"],
+        ["MARKETING_VERSION": "1.2.03"],
         release.merging(["MARKETING_VERSION": ""]) { $1 },
-        release.merging(["CURRENT_PROJECT_VERSION": ""]) { $1 },
         release.merging(["SPARKLE_FEED_URL": ""]) { $1 },
         release.merging(["SPARKLE_FEED_URL": "http://127.0.0.1:8080/appcast.xml"]) { $1 },
         release.merging(["SPARKLE_PUBLIC_ED_KEY": ""]) { $1 },

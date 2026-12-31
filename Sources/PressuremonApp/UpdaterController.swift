@@ -22,21 +22,13 @@ final class UpdaterController: NSObject, ObservableObject, SPUStandardUserDriver
     static func make(
         bundle: Bundle = .main, onWillPresentUI: @escaping @MainActor () -> Void
     ) -> UpdaterController? {
-        guard UpdatePolicy.isConfigured(
-            isBundledApp: bundle.bundleURL.pathExtension == "app",
-            feedURL: bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String,
-            publicEDKey: bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
-            requireHTTPS: false
-        ) else { return nil }
+        guard UpdatePolicy.isConfigured(bundle: bundle) else { return nil }
         return UpdaterController(bundle: bundle, onWillPresentUI: onWillPresentUI)
     }
 
     private init(bundle: Bundle, onWillPresentUI: @escaping @MainActor () -> Void) {
-        installedVersion = UpdatePolicy.formattedVersion(
-            shortVersion: bundle
-                .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-            buildVersion: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        )
+        installedVersion = bundle
+            .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         self.onWillPresentUI = onWillPresentUI
         super.init()
         controller = SPUStandardUpdaterController(
