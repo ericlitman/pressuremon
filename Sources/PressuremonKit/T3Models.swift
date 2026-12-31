@@ -19,13 +19,8 @@ public struct T3SavedServer: Codable, Sendable, Equatable, Identifiable {
 
 public struct T3Grant: Codable, Sendable, Equatable {
     public var accessToken: String
-    public var refreshToken: String?
     public var clientID: String
-    public var issuer: String
-    public var tokenEndpoint: URL
     public var revocationEndpoint: URL?
-    public var scope: String
-    public var expiresAt: Date?
 }
 
 public struct T3EnvironmentInfo: Codable, Sendable, Equatable {
@@ -88,12 +83,6 @@ public enum T3ThreadReading: Sendable, Equatable {
     case unavailable
 }
 
-public enum T3WorkflowReading: Sendable, Equatable {
-    case unsupported
-    case runs([T3WorkflowRunSummary])
-    case unavailable
-}
-
 public struct T3EnvironmentReading: Sendable, Equatable {
     public var info: T3EnvironmentInfo
     public var threads: T3ThreadReading
@@ -107,10 +96,10 @@ public struct T3ServerReading: Sendable, Equatable {
     public var serverID: String
     public var environmentID: String
     public var environments: [T3EnvironmentReading]
-    public var workflows: T3WorkflowReading
+    public var workflows: [T3WorkflowRunSummary]?
     public var failure: T3Error?
     public init(serverID: String, environmentID: String,
-                environments: [T3EnvironmentReading], workflows: T3WorkflowReading = .unsupported,
+                environments: [T3EnvironmentReading], workflows: [T3WorkflowRunSummary]? = nil,
                 failure: T3Error? = nil)
     {
         self.serverID = serverID
@@ -129,7 +118,7 @@ public struct T3FleetSnapshot: Sendable, Equatable {
 }
 
 public enum T3Error: LocalizedError, Sendable, Equatable {
-    case notFound, stopped, mismatch, unreachable, invalidResponse
+    case notFound, stopped, mismatch, unreachable, invalidResponse, toolError
     case expired, denied, notReadOnly, sessionExpired, repeatedCursor, alreadyConnected
     case keychain(Int32)
 
@@ -139,7 +128,7 @@ public enum T3Error: LocalizedError, Sendable, Equatable {
         case .stopped: "T3 isn’t running."
         case .mismatch: "This T3 server’s identity doesn’t match."
         case .unreachable: "Can’t reach T3."
-        case .invalidResponse, .repeatedCursor: "T3 returned an unexpected response."
+        case .invalidResponse, .toolError, .repeatedCursor: "T3 returned an unexpected response."
         case .expired: "T3 access expired."
         case .denied: "T3 denied access."
         case .notReadOnly: "Choose read-only access when you approve Pressuremon in T3."

@@ -23,23 +23,16 @@ enum T3HTTP {
     static func json<Value: Decodable>(_ request: URLRequest) async throws -> Value {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try await decoder.decode(Value.self, from: data(request))
+        return try await decoder.decode(Value.self, from: data(request).0)
     }
 
-    static func data(_ request: URLRequest) async throws -> Data {
-        let (bytes, _) = try await bytes(request)
-        return try await bytes.reduce(into: Data()) { $0.append($1) }
-    }
-
-    static func bytes(_ request: URLRequest) async throws
-        -> (URLSession.AsyncBytes, HTTPURLResponse)
-    {
-        let (bytes, response) = try await session.bytes(for: request)
+    static func data(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse, response.url == request.url else {
             throw T3Error.mismatch
         }
         switch response.statusCode {
-        case 200 ..< 300: return (bytes, response)
+        case 200 ..< 300: return (data, response)
         case 401: throw T3Error.expired
         case 403: throw T3Error.denied
         case 404 where request.value(forHTTPHeaderField: "Mcp-Session-Id") != nil:
@@ -83,84 +76,76 @@ enum T3Pages {
 public actor T3MCPClient {
     private static let protocolVersion = "2025-06-18"
     private let server: T3SavedServer
-    private let grant: T3Grant
-    private var session: Task<String, Error>?
+    private var grant: T3Grant?
+    private var sessionID: String?
     private var sequence = 0
 
-    public init(server: T3SavedServer, grant: T3Grant) throws {
-        guard grant.issuer == T3HTTP.origin(of: server.endpointURL) else {
-            throw T3Error.mismatch
-        }
+    public init(server: T3SavedServer) {
         self.server = server
-        self.grant = grant
     }
 
-    private func initialize() async throws -> String {
+    public func collect() async -> T3ServerReading {
+        var linked: [T3EnvironmentInfo] = []
+        do {
+            if grant == nil {
+                grant = try await T3KeychainStore().read(server.id)
+            }
+            do {
+                return try await read(&linked)
+            } catch T3Error.sessionExpired {
+                sessionID = nil
+                return try await read(&linked)
+            }
+        } catch {
+            sessionID = nil
+            let own = T3EnvironmentInfo(
+                id: server.environmentID, label: server.label, hostname: server.hostname
+            )
+            return T3ServerReading(
+                serverID: server.id, environmentID: own.id,
+                environments: ([own] + linked).map {
+                    T3EnvironmentReading(info: $0, threads: .unavailable)
+                },
+                failure: error is DecodingError ? .invalidResponse
+                    : error as? T3Error ?? .unreachable
+            )
+        }
+    }
+
+    private func initialize() async throws {
         struct Hello: Decodable { var protocolVersion: String }
         let (hello, response): (Hello, HTTPURLResponse) = try await post("initialize", [
             "protocolVersion": Self.protocolVersion,
             "capabilities": [String: String](),
             "clientInfo": ["name": "Pressuremon for Mac", "version": "1"],
-        ], sessionID: nil)
+        ])
         guard hello.protocolVersion == Self.protocolVersion,
               let sessionID = response.value(forHTTPHeaderField: "Mcp-Session-Id")
         else { throw T3Error.invalidResponse }
+        self.sessionID = sessionID
         _ = try await T3HTTP.data(request([
             "jsonrpc": "2.0", "method": "notifications/initialized",
-        ], sessionID: sessionID))
-        return sessionID
-    }
-
-    private func session(replacing expired: Task<String, Error>? = nil) -> Task<String, Error> {
-        if let session, session != expired {
-            return session
-        }
-        let session = Task {
-            do {
-                return try await initialize()
-            } catch {
-                self.session = nil
-                throw error
-            }
-        }
-        self.session = session
-        return session
-    }
-
-    private func send<Value: Decodable>(
-        _ method: String, _ params: [String: Any]
-    ) async throws -> Value {
-        let current = session()
-        let sessionID = try await current.value
-        do {
-            return try await post(method, params, sessionID: sessionID).0
-        } catch T3Error.sessionExpired {
-            let renewedID = try await session(replacing: current).value
-            return try await post(method, params, sessionID: renewedID).0
-        }
+        ]))
     }
 
     private func post<Value: Decodable>(
-        _ method: String, _ params: [String: Any], sessionID: String?
+        _ method: String, _ params: [String: Any]
     ) async throws -> (Value, HTTPURLResponse) {
         sequence += 1
         let identifier = sequence
-        let (bytes, response) = try await T3HTTP.bytes(request([
+        let (body, response) = try await T3HTTP.data(request([
             "jsonrpc": "2.0", "id": identifier, "method": method, "params": params,
-        ], sessionID: sessionID))
+        ]))
         let isStream = response.mimeType == "text/event-stream"
-        let data = isStream
-            ? try await Self.event(answering: identifier, in: bytes)
-            : try await bytes.reduce(into: Data()) { $0.append($1) }
+        let data = isStream ? try Self.event(answering: identifier, in: body) : body
         let reply = try JSONDecoder().decode(Reply<Value>.self, from: data)
         guard reply.id == identifier else { throw T3Error.invalidResponse }
         return (reply.result, response)
     }
 
-    private func request(_ body: [String: Any], sessionID: String?) throws -> URLRequest {
-        if let expiresAt = grant.expiresAt, expiresAt <= .now {
-            throw T3Error.expired
-        }
+    private func request(_ body: [String: Any]) throws -> URLRequest {
+        guard let grant else { throw T3Error.expired }
+        try T3Discovery.verifyLocal(server)
         var request = URLRequest(url: server.endpointURL)
         request.httpMethod = "POST"
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -172,26 +157,19 @@ public actor T3MCPClient {
         return request
     }
 
-    private static func event(
-        answering identifier: Int, in bytes: URLSession.AsyncBytes
-    ) async throws -> Data {
+    static func event(answering identifier: Int, in body: Data) throws -> Data {
         struct Identified: Decodable { var id: Int? }
-        var line = Data()
         var event = Data()
-        for try await byte in bytes where byte != UInt8(ascii: "\r") {
-            guard byte == UInt8(ascii: "\n") else {
-                line.append(byte)
-                continue
-            }
+        for line in body.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+            let line = line.last == UInt8(ascii: "\r") ? line.dropLast() : line
             if line.starts(with: "data:".utf8) {
-                event += line.dropFirst("data:".utf8.count) + [byte]
+                event += line.dropFirst("data:".utf8.count) + [UInt8(ascii: "\n")]
             } else if line.isEmpty, !event.isEmpty {
                 if try JSONDecoder().decode(Identified.self, from: event).id == identifier {
                     return event
                 }
                 event = Data()
             }
-            line = Data()
         }
         throw T3Error.invalidResponse
     }
@@ -199,35 +177,36 @@ public actor T3MCPClient {
     private func call<Value: Decodable>(
         _ tool: String, _ arguments: [String: Any] = [:]
     ) async throws -> Value {
-        let result: ToolResult<Value> = try await send(
+        let result: ToolResult<Value> = try await post(
             "tools/call", ["name": tool, "arguments": arguments]
-        )
+        ).0
         return result.value
     }
 }
 
-extension T3MCPClient {
-    func collect() async throws -> T3ServerReading {
+private extension T3MCPClient {
+    func read(_ linked: inout [T3EnvironmentInfo]) async throws -> T3ServerReading {
         struct Current: Decodable { var environmentId: String; var label: String }
         struct Link: Decodable { var environmentId: String; var label: String; var status: String }
         struct Links: Decodable { var links: [Link] }
-        try await T3Discovery.verifyLoopback(server)
+        if sessionID == nil {
+            try await initialize()
+        }
         let current: Current = try await call("t3_environment_read")
         guard current.environmentId == server.environmentID else { throw T3Error.mismatch }
-        let links: Links = try await call("t3_environment_links")
+        let response: Links = try await call("t3_environment_links")
+        let links = response.links.filter { $0.environmentId != current.environmentId }
+            .map { (info: T3EnvironmentInfo(id: $0.environmentId, label: $0.label), link: $0) }
+        linked = links.map(\.info)
+        async let threads = threads(in: current.environmentId)
         async let workflows = workflows()
-        let own = T3EnvironmentInfo(
-            id: current.environmentId, label: current.label, hostname: server.hostname
-        )
         let environments = try await withThrowingTaskGroup(of: T3EnvironmentReading.self) { group in
-            group.addTask { try await self.reading(of: own) }
-            for link in links.links where link.environmentId != own.id {
-                let info = T3EnvironmentInfo(id: link.environmentId, label: link.label)
+            for (info, link) in links {
                 group.addTask {
                     guard link.status == "reachable" else {
                         return T3EnvironmentReading(info: info, threads: .unavailable)
                     }
-                    return try await self.reading(of: info)
+                    return try await self.reading(ofLinked: info)
                 }
             }
             var environments: [T3EnvironmentReading] = []
@@ -236,112 +215,100 @@ extension T3MCPClient {
             }
             return environments
         }
+        let own = try await T3EnvironmentReading(
+            info: T3EnvironmentInfo(
+                id: current.environmentId, label: current.label, hostname: server.hostname
+            ),
+            threads: .threads(threads)
+        )
         return try await T3ServerReading(
-            serverID: server.id, environmentID: own.id,
-            environments: environments, workflows: workflows
+            serverID: server.id, environmentID: current.environmentId,
+            environments: [own] + environments, workflows: workflows
         )
     }
 
-    private func reading(of info: T3EnvironmentInfo) async throws -> T3EnvironmentReading {
-        struct Page: Decodable { var threads: [T3ThreadSummary]; var nextCursor: Int? }
+    func reading(ofLinked info: T3EnvironmentInfo) async throws -> T3EnvironmentReading {
         do {
-            let threads = try await T3Pages.collect { (cursor: Int?) in
-                var arguments: [String: Any] = [
-                    "environmentId": info.id, "allProjects": true, "includeSubagents": true,
-                    "statuses": T3ActiveStatus.threads, "limit": 100,
-                ]
-                arguments["cursor"] = cursor
-                let page: Page = try await call("t3_thread_list", arguments)
-                return (page.threads, page.nextCursor)
-            }
-            return T3EnvironmentReading(info: info, threads: .threads(threads))
+            return try await T3EnvironmentReading(
+                info: info,
+                threads: .threads(threads(in: info.id))
+            )
+        } catch T3Error.sessionExpired {
+            throw T3Error.sessionExpired
         } catch {
             try Task.checkCancellation()
             return T3EnvironmentReading(info: info, threads: .unavailable)
         }
     }
 
-    private func workflows() async throws -> T3WorkflowReading {
-        do {
-            guard try await toolNames().contains("t3_workflow") else { return .unsupported }
-            var runs: [String: T3WorkflowRunSummary] = [:]
-            for status in T3ActiveStatus.workflowRuns {
-                for runID in try await workflowRunIDs(status: status) {
-                    runs[runID] = try await workflowRun(runID)
-                }
-            }
-            return .runs(Array(runs.values))
-        } catch {
-            try Task.checkCancellation()
-            return .unavailable
+    func threads(in environmentID: String) async throws -> [T3ThreadSummary] {
+        struct Page: Decodable { var threads: [T3ThreadSummary]; var nextCursor: Int? }
+        return try await T3Pages.collect { (cursor: Int?) in
+            var arguments: [String: Any] = [
+                "environmentId": environmentID, "allProjects": true, "includeSubagents": true,
+                "statuses": T3ActiveStatus.threads, "limit": 100,
+            ]
+            arguments["cursor"] = cursor
+            let page: Page = try await call("t3_thread_list", arguments)
+            return (page.threads, page.nextCursor)
         }
     }
 
-    private func toolNames() async throws -> [String] {
+    func workflows() async throws -> [T3WorkflowRunSummary]? {
+        guard try await toolNames().contains("t3_workflow") else { return nil }
+        async let waiting = workflowRunIDs(status: "waiting")
+        async let paused = workflowRunIDs(status: "paused")
+        let running: [String]
+        do {
+            running = try await workflowRunIDs(status: "running")
+        } catch T3Error.toolError {
+            return nil
+        }
+        let runIDs = try await Set(running + waiting + paused)
+        return try await withThrowingTaskGroup(of: T3WorkflowRunSummary.self) { group in
+            for runID in runIDs {
+                group.addTask { try await self.workflowRun(runID) }
+            }
+            var runs: [T3WorkflowRunSummary] = []
+            for try await run in group {
+                runs.append(run)
+            }
+            return runs
+        }
+    }
+
+    func toolNames() async throws -> [String] {
         struct Tool: Decodable { var name: String }
         struct Page: Decodable { var tools: [Tool]; var nextCursor: String? }
         return try await T3Pages.collect { (cursor: String?) in
-            let page: Page = try await send("tools/list", cursor.map { ["cursor": $0] } ?? [:])
+            let page: Page = try await post("tools/list", cursor.map { ["cursor": $0] } ?? [:]).0
             return (page.tools.map(\.name), page.nextCursor)
         }
     }
 
-    private func workflowRunIDs(status: String) async throws -> [String] {
+    func workflowRunIDs(status: String) async throws -> [String] {
         struct Run: Decodable { var runId: String }
         struct Page: Decodable { var runs: [Run]; var more: Bool }
         return try await T3Pages.collect { (before: String?) in
             var arguments: [String: Any] = ["action": "list", "status": status, "limit": 500]
             arguments["before"] = before
-            let page: Page = try await call("t3_workflow", arguments)
+            let page: Page
+            do {
+                page = try await call("t3_workflow", arguments)
+            } catch T3Error.toolError where before != nil {
+                throw T3Error.invalidResponse
+            }
             guard page.more else { return (page.runs.map(\.runId), nil) }
             guard let last = page.runs.last else { throw T3Error.invalidResponse }
             return (page.runs.map(\.runId), last.runId)
         }
     }
 
-    private func workflowRun(_ runID: String) async throws -> T3WorkflowRunSummary {
+    func workflowRun(_ runID: String) async throws -> T3WorkflowRunSummary {
         struct Run: Decodable { var status: String }
         struct Detail: Decodable { var run: Run; var steps: [T3WorkflowStepSummary] }
         let detail: Detail = try await call("t3_workflow", ["action": "read", "runId": runID])
         return T3WorkflowRunSummary(runId: runID, status: detail.run.status, steps: detail.steps)
-    }
-}
-
-public actor T3FleetCollector {
-    private let keychain = T3KeychainStore()
-    private var clients: [T3SavedServer.ID: T3MCPClient] = [:]
-
-    public init() {}
-
-    public func forget(_ serverID: T3SavedServer.ID) {
-        clients[serverID] = nil
-    }
-
-    public func collect(_ server: T3SavedServer) async -> T3ServerReading {
-        do {
-            return try await client(for: server).collect()
-        } catch {
-            let failure = error is DecodingError ? .invalidResponse
-                : error as? T3Error ?? .unreachable
-            let info = T3EnvironmentInfo(
-                id: server.environmentID, label: server.label, hostname: server.hostname
-            )
-            return T3ServerReading(
-                serverID: server.id, environmentID: server.environmentID,
-                environments: [T3EnvironmentReading(info: info, threads: .unavailable)],
-                workflows: .unavailable, failure: failure
-            )
-        }
-    }
-
-    private func client(for server: T3SavedServer) async throws -> T3MCPClient {
-        if let client = clients[server.id] {
-            return client
-        }
-        guard let grant = try await keychain.read(server.id) else { throw T3Error.expired }
-        let client = try T3MCPClient(server: server, grant: grant)
-        clients[server.id] = client
-        return client
     }
 }
 
@@ -365,7 +332,7 @@ private struct ToolResult<Value: Decodable>: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard try container.decodeIfPresent(Bool.self, forKey: .isError) != true else {
-            throw T3Error.invalidResponse
+            throw T3Error.toolError
         }
         if container.contains(.structuredContent) {
             value = try container.decode(Value.self, forKey: .structuredContent)

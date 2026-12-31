@@ -127,6 +127,10 @@ final class AppModel: ObservableObject {
             snapshot = updated
             lastUpdated = updated.collectedAt
             lastError = nil
+            if let index = setupState.candidates.firstIndex(where: { $0.baseURL == parent }) {
+                setupState.candidates[index].discoveredHosts =
+                    DiscoveryCandidate(baseURL: parent, snapshot: updated).discoveredHosts
+            }
             refreshExpandedDrawer(with: updated)
         } catch {
             guard isCurrent(generation) else { return }

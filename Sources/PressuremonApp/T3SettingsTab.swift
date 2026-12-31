@@ -117,7 +117,7 @@ struct T3SettingsTab: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     ServerStatus(title: server.label, failure: reading?.failure)
-                    if let reading, reading.failure == nil, reading.workflows != .unsupported {
+                    if let reading, reading.failure == nil, reading.workflows != nil {
                         Text("Workflows").settingsCapsule()
                     }
                 }
@@ -142,6 +142,7 @@ struct T3SettingsTab: View {
                 .font(.system(size: 11.5, design: .monospaced))
                 .autocorrectionDisabled()
                 .onSubmit { t3Sessions.connectRemote() }
+                .disabled(t3Sessions.connecting == .remote)
             if t3Sessions.connecting == .remote {
                 Button("Cancel") { t3Sessions.cancelConnection() }.buttonStyle(.bordered)
             } else {

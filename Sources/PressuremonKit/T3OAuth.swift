@@ -3,31 +3,24 @@ import Foundation
 import Network
 import Security
 
-public struct T3AuthorizationMetadata: Sendable, Equatable {
-    public var issuer: String
-    public var authorizationEndpoint: URL
-    public var tokenEndpoint: URL
-    public var registrationEndpoint: URL
-    public var revocationEndpoint: URL?
+private struct T3AuthorizationMetadata: Decodable {
+    var issuer: String
+    var authorizationEndpoint: URL
+    var tokenEndpoint: URL
+    var registrationEndpoint: URL
+    var revocationEndpoint: URL?
+    var codeChallengeMethodsSupported: [String]
 }
 
 public enum T3OAuth {
     public static let scope = "orchestration:read"
 
-    @concurrent public static func metadata(for endpoint: URL) async throws
+    @concurrent private static func metadata(for endpoint: URL) async throws
         -> T3AuthorizationMetadata
     {
         struct ProtectedResource: Decodable {
             var resource: String
             var authorizationServers: [String]
-        }
-        struct AuthorizationServer: Decodable {
-            var issuer: String
-            var authorizationEndpoint: URL
-            var tokenEndpoint: URL
-            var registrationEndpoint: URL
-            var revocationEndpoint: URL?
-            var codeChallengeMethodsSupported: [String]
         }
         let issuer = T3HTTP.origin(of: endpoint)
         let resource: ProtectedResource = try await T3HTTP.json(URLRequest(
@@ -35,21 +28,16 @@ public enum T3OAuth {
         ))
         guard resource.resource == endpoint.absoluteString,
               resource.authorizationServers.contains(issuer) else { throw T3Error.mismatch }
-        let server: AuthorizationServer = try await T3HTTP.json(URLRequest(
+        let metadata: T3AuthorizationMetadata = try await T3HTTP.json(URLRequest(
             url: T3HTTP.sibling(of: endpoint, "/.well-known/oauth-authorization-server")
         ))
-        let addresses = [server.authorizationEndpoint, server.tokenEndpoint,
-                         server.registrationEndpoint, server.revocationEndpoint]
-        guard server.issuer == issuer,
-              server.codeChallengeMethodsSupported.contains("S256"),
+        let addresses = [metadata.authorizationEndpoint, metadata.tokenEndpoint,
+                         metadata.registrationEndpoint, metadata.revocationEndpoint]
+        guard metadata.issuer == issuer,
+              metadata.codeChallengeMethodsSupported.contains("S256"),
               addresses.compactMap(\.self).allSatisfy({ T3HTTP.origin(of: $0) == issuer })
         else { throw T3Error.mismatch }
-        return T3AuthorizationMetadata(
-            issuer: issuer, authorizationEndpoint: server.authorizationEndpoint,
-            tokenEndpoint: server.tokenEndpoint,
-            registrationEndpoint: server.registrationEndpoint,
-            revocationEndpoint: server.revocationEndpoint
-        )
+        return metadata
     }
 
     @concurrent public static func authorize(
@@ -74,10 +62,10 @@ public enum T3OAuth {
         let code = try await T3Callback.validateCallback(
             listener.callback(), redirect: redirect, state: state, issuer: metadata.issuer
         ).get()
-        let grant = try await exchange(shared.merging([
+        let (grant, grantedScope) = try await exchange(shared.merging([
             "grant_type": "authorization_code", "code": code, "code_verifier": verifier,
         ]) { $1 }, clientID: clientID, metadata: metadata)
-        guard grant.scope == scope else {
+        guard grantedScope == scope else {
             _ = await revoke(grant, from: server)
             throw T3Error.notReadOnly
         }
@@ -88,20 +76,11 @@ public enum T3OAuth {
         _ grant: T3Grant, from server: T3SavedServer
     ) async -> Bool {
         guard let endpoint = grant.revocationEndpoint,
-              await (try? T3Discovery.verifyLoopback(server)) != nil else { return false }
-        var isRevoked = true
-        for (hint, token) in [
-            ("refresh_token", grant.refreshToken), ("access_token", grant.accessToken),
-        ] {
-            guard let token else { continue }
-            let request = form(endpoint, [
-                "token": token, "token_type_hint": hint, "client_id": grant.clientID,
-            ])
-            if await (try? T3HTTP.data(request)) == nil {
-                isRevoked = false
-            }
-        }
-        return isRevoked
+              (try? T3Discovery.verifyLocal(server)) != nil else { return false }
+        return await (try? T3HTTP.data(form(endpoint, [
+            "token": grant.accessToken, "token_type_hint": "access_token",
+            "client_id": grant.clientID,
+        ]))) != nil
     }
 
     private static func register(_ endpoint: URL, redirect: URL) async throws -> String {
@@ -122,24 +101,21 @@ public enum T3OAuth {
 
     private static func exchange(
         _ fields: [String: String], clientID: String, metadata: T3AuthorizationMetadata
-    ) async throws -> T3Grant {
+    ) async throws -> (T3Grant, scope: String) {
         struct Token: Decodable {
             var accessToken: String
-            var refreshToken: String?
             var tokenType: String
-            var expiresIn: Double?
             var scope: String?
         }
         let token: Token = try await T3HTTP.json(form(metadata.tokenEndpoint, fields))
         guard !token.accessToken.isEmpty, token.tokenType.lowercased() == "bearer" else {
             throw T3Error.invalidResponse
         }
-        return T3Grant(
-            accessToken: token.accessToken, refreshToken: token.refreshToken,
-            clientID: clientID, issuer: metadata.issuer, tokenEndpoint: metadata.tokenEndpoint,
-            revocationEndpoint: metadata.revocationEndpoint, scope: token.scope ?? scope,
-            expiresAt: token.expiresIn.map { Date.now.addingTimeInterval($0) }
+        let grant = T3Grant(
+            accessToken: token.accessToken, clientID: clientID,
+            revocationEndpoint: metadata.revocationEndpoint
         )
+        return (grant, token.scope ?? scope)
     }
 
     static func authorizationURL(_ endpoint: URL, _ fields: [String: String]) -> URL {
@@ -180,12 +156,12 @@ public enum T3OAuth {
 public struct T3KeychainStore: Sendable {
     public init() {}
 
-    @concurrent public func read(_ serverID: String) async throws -> T3Grant? {
+    @concurrent public func read(_ serverID: String) async throws -> T3Grant {
         var query = query(serverID)
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status != errSecItemNotFound else { return nil }
+        guard status != errSecItemNotFound else { throw T3Error.expired }
         guard status == errSecSuccess, let data = result as? Data else {
             throw T3Error.keychain(status)
         }

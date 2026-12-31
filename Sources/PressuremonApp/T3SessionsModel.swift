@@ -19,7 +19,6 @@ final class T3SessionsModel: ObservableObject {
     @Published var remoteAddress = ""
     private let preferences: PreferencesStore
     private let keychain = T3KeychainStore()
-    private let collector = T3FleetCollector()
     private var popoverIsOpen = false
     private var polling: [Task<Void, Never>] = []
     private var disconnecting: Set<T3SavedServer.ID> = []
@@ -64,9 +63,10 @@ final class T3SessionsModel: ObservableObject {
     }
 
     private func poll(_ server: T3SavedServer) async {
+        let client = T3MCPClient(server: server)
         while !Task.isCancelled {
             let started = ContinuousClock.now
-            let reading = await collector.collect(server)
+            let reading = await client.collect()
             guard !Task.isCancelled else { return }
             snapshot.servers.removeAll { $0.serverID == server.id }
             snapshot.servers.append(reading)
@@ -92,8 +92,9 @@ final class T3SessionsModel: ObservableObject {
 
 extension T3SessionsModel {
     func connectLocal() {
-        guard case let .found(local) = localDiscovery else { return }
         connect(.local) { [self] in
+            let local = try await T3Discovery.discover()
+            localDiscovery = .found(local)
             let server = T3SavedServer(
                 label: local.environment.label, endpointURL: local.endpointURL,
                 kind: .local, environmentID: local.environment.id
@@ -133,11 +134,8 @@ extension T3SessionsModel {
         updatePolling()
         Task {
             let grant = try? await keychain.read(server.id)
-            do {
-                try await keychain.delete(server.id)
-            } catch {
+            guard await deleteGrant(of: server) else {
                 disconnecting.remove(server.id)
-                notices[server.kind] = error.localizedDescription
                 updatePolling()
                 return
             }
@@ -183,10 +181,10 @@ extension T3SessionsModel {
         do {
             try Task.checkCancellation()
             try await keychain.write(grant, for: server.id)
-            await collector.forget(server.id)
-            try Task.checkCancellation()
+            if Task.isCancelled, await deleteGrant(of: server) {
+                throw CancellationError()
+            }
         } catch {
-            try? await keychain.delete(server.id)
             Task { await T3OAuth.revoke(grant, from: server) }
             throw error
         }
@@ -200,17 +198,22 @@ extension T3SessionsModel {
         }
     }
 
-    private func copy(_ code: T3PairingCode) -> Int {
+    private func deleteGrant(of server: T3SavedServer) async -> Bool {
+        do {
+            try await keychain.delete(server.id)
+            return true
+        } catch {
+            notices[server.kind] = error.localizedDescription
+            return false
+        }
+    }
+
+    private func copy(_ code: String) -> Int {
         let pasteboard = NSPasteboard.general
         pasteboard.prepareForNewContents(with: .currentHostOnly)
-        pasteboard.setString(code.credential, forType: .string)
+        pasteboard.setString(code, forType: .string)
         pasteboard.setString("", forType: .init("org.nspasteboard.TransientType"))
-        let change = pasteboard.changeCount
-        Task {
-            try? await Task.sleep(for: .seconds(code.expiresAt.timeIntervalSinceNow))
-            clearPasteboard(ifStillAt: change)
-        }
-        return change
+        return pasteboard.changeCount
     }
 
     private func clearPasteboard(ifStillAt change: Int) {

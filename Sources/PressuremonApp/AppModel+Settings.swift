@@ -27,13 +27,18 @@ extension AppModel {
         settingsDiscoveryTask?.cancel()
         clearManualProbe()
         showingSettings = false
-        if isPopoverOpen {
+        if isPopoverOpen, !onboarding, preferences.selectedParentURL != nil {
             startPolling(after: startRefresh())
         }
     }
 
     private func discoverServers() {
         settingsDiscoveryTask?.cancel()
+        if let runDiscovery {
+            let generation = refreshGeneration
+            settingsDiscoveryTask = Task { await runDiscovery(generation) }
+            return
+        }
         settingsDiscoveryTask = Task {
             let known = Set(
                 [DiscoveryService.localURL, preferences.selectedParentURL].compactMap(\.self)

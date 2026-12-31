@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct T3LocalServer: Sendable, Equatable {
@@ -5,21 +6,11 @@ public struct T3LocalServer: Sendable, Equatable {
     public var environment: T3EnvironmentInfo
 }
 
-public struct T3PairingCode: Sendable {
-    public var credential: String
-    public var expiresAt: Date
-}
-
 public enum T3Discovery {
     @concurrent public static func discover() async throws -> T3LocalServer {
-        let endpoint = try await localEndpoint()
+        let endpoint = try runningEndpoint()
         let environment = try await environment(at: endpoint)
-        let saved = try? String(
-            contentsOf: home.appending(path: "userdata/environment-id"), encoding: .utf8
-        )
-        guard saved?.trimmingCharacters(in: .whitespacesAndNewlines) == environment.id else {
-            throw T3Error.mismatch
-        }
+        guard environment.id == savedEnvironmentID else { throw T3Error.mismatch }
         return T3LocalServer(endpointURL: endpoint, environment: environment)
     }
 
@@ -36,29 +27,20 @@ public enum T3Discovery {
         return T3EnvironmentInfo(id: descriptor.environmentId, label: descriptor.label)
     }
 
-    static func verifyLoopback(_ server: T3SavedServer) async throws {
-        guard server.endpointURL.isLoopback else { return }
-        guard try await environment(at: server.endpointURL).id == server.environmentID else {
-            throw T3Error.mismatch
-        }
+    static func verifyLocal(_ server: T3SavedServer) throws {
+        guard server.kind == .local else { return }
+        guard try runningEndpoint() == server.endpointURL,
+              server.environmentID == savedEnvironmentID else { throw T3Error.mismatch }
     }
 
     @concurrent public static func createPairingCode(
         ttl: String, label: String, scope: String
-    ) async throws -> T3PairingCode {
-        struct Issued: Decodable {
-            var credential: String
-            var expiresAt: String
-        }
-        let issued = try await JSONDecoder().decode(Issued.self, from: run([
+    ) async throws -> String {
+        struct Issued: Decodable { var credential: String }
+        return try await JSONDecoder().decode(Issued.self, from: run([
             "auth", "pairing", "create", "--ttl", ttl, "--json",
             "--label", label, "--scope", scope,
-        ]))
-        return try T3PairingCode(
-            credential: issued.credential,
-            expiresAt: Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-                .parse(issued.expiresAt)
-        )
+        ])).credential
     }
 
     private static var home: URL {
@@ -68,33 +50,37 @@ public enum T3Discovery {
         return URL.homeDirectory.appending(path: ".t3")
     }
 
-    private static func localEndpoint() async throws -> URL {
-        struct Location: Decodable { var url: URL }
-        do {
-            let output = try await run(["mcp", "url", "--json"])
-            let endpoint = try JSONDecoder().decode(Location.self, from: output).url
-            return try endpoint.isLoopback ? endpoint : runningEndpoint()
-        } catch let error as CancellationError {
-            throw error
-        } catch {
-            return try runningEndpoint()
-        }
+    private static var savedEnvironmentID: String? {
+        try? String(
+            contentsOf: home.appending(path: "userdata/environment-id"), encoding: .utf8
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func runningEndpoint() throws -> URL {
         struct Runtime: Decodable {
             var pid: Int32
             var origin: URL
+            var startedAt: String
         }
         guard let data = try? Data(
             contentsOf: home.appending(path: "userdata/server-runtime.json")
         ) else { throw T3Error.notFound }
         let runtime = try JSONDecoder().decode(Runtime.self, from: data)
-        guard runtime.pid > 0, kill(runtime.pid, 0) == 0 || errno == EPERM else {
+        let recordedStart = try Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            .parse(runtime.startedAt)
+        guard let processStart = startDate(of: runtime.pid), processStart <= recordedStart else {
             throw T3Error.stopped
         }
         guard runtime.origin.isLoopback else { throw T3Error.mismatch }
         return runtime.origin.appending(path: "mcp")
+    }
+
+    private static func startDate(of pid: Int32) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec)
+            + TimeInterval(info.pbi_start_tvusec) / 1_000_000)
     }
 
     private static func run(_ arguments: [String]) async throws -> Data {

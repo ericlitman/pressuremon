@@ -20,17 +20,17 @@ public extension T3FleetSnapshot {
     }
 
     private func sessionsByEnvironment() -> [String: Set<SessionKey>] {
-        let complete = servers.filter { $0.workflows != .unavailable }
         var sessions: [String: Set<SessionKey>] = [:]
-        for environment in complete.flatMap(\.environments) {
+        for environment in servers.flatMap(\.environments) {
             guard case let .threads(threads) = environment.threads else { continue }
             let active = threads.filter { T3ActiveStatus.threads.contains($0.status) }
             sessions[environment.info.id, default: []]
                 .formUnion(active.map { .thread($0.threadId) })
         }
-        for server in complete {
-            guard case let .runs(runs) = server.workflows else { continue }
-            for run in runs where T3ActiveStatus.workflowRuns.contains(run.status) {
+        for server in servers {
+            for run in server.workflows ?? []
+                where T3ActiveStatus.workflowRuns.contains(run.status)
+            {
                 for step in run.steps where step.kind == "agent" && step.status == "running" {
                     let key = step.threadId.map(SessionKey.thread) ?? .step(
                         environmentID: server.environmentID, runID: run.runId,
@@ -39,6 +39,9 @@ public extension T3FleetSnapshot {
                     sessions[step.environmentId ?? server.environmentID]?.insert(key)
                 }
             }
+        }
+        for environment in servers.filter({ $0.failure != nil }).flatMap(\.environments) {
+            sessions[environment.info.id] = nil
         }
         return sessions
     }

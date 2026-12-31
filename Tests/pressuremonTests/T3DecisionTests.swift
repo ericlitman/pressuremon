@@ -114,7 +114,7 @@ struct T3DecisionTests {
     struct SessionRow {
         var name: String
         var threads = T3ThreadReading.threads([])
-        var workflows = T3WorkflowReading.unsupported
+        var workflows: [T3WorkflowRunSummary]?
         var expected: T3HostSessionState
     }
 
@@ -129,48 +129,42 @@ struct T3DecisionTests {
         ),
         SessionRow(
             name: "Agent steps count in running, waiting and paused runs",
-            workflows: .runs(["running", "waiting", "paused", "completed"].map {
+            workflows: ["running", "waiting", "paused", "completed"].map {
                 T3WorkflowRunSummary(runId: $0, status: $0, steps: [
                     T3WorkflowStepSummary(name: "agent"),
                     T3WorkflowStepSummary(name: "step", kind: "step"),
                     T3WorkflowStepSummary(name: "done", status: "completed"),
                 ])
-            }),
+            },
             expected: .count(3)
         ),
         SessionRow(
             name: "A listed thread and its step count once",
             threads: .threads([T3ThreadSummary(threadId: "t", status: "running")]),
-            workflows: .runs([T3WorkflowRunSummary(runId: "r", status: "waiting", steps: [
+            workflows: [T3WorkflowRunSummary(runId: "r", status: "waiting", steps: [
                 T3WorkflowStepSummary(name: "one", threadId: "t", environmentId: "e"),
                 T3WorkflowStepSummary(name: "two", threadId: "u"),
                 T3WorkflowStepSummary(name: "elsewhere", threadId: "v", environmentId: "f"),
-            ])]),
+            ])],
             expected: .count(2)
         ),
         SessionRow(
             name: "Unbound steps are keyed by run, name and attempts",
-            workflows: .runs(["r", "r", "q"].map {
+            workflows: ["r", "r", "q"].map {
                 T3WorkflowRunSummary(runId: $0, status: "running", steps: [
                     T3WorkflowStepSummary(name: "one"),
                     T3WorkflowStepSummary(name: "one", attempts: 2),
                 ])
-            }),
+            },
             expected: .count(4)
         ),
         SessionRow(name: "Unreachable", threads: .unavailable, expected: .unavailable),
         SessionRow(
             name: "Unreachable with running steps",
             threads: .unavailable,
-            workflows: .runs([T3WorkflowRunSummary(
+            workflows: [T3WorkflowRunSummary(
                 runId: "r", status: "running", steps: [T3WorkflowStepSummary(name: "one")]
-            )]),
-            expected: .unavailable
-        ),
-        SessionRow(
-            name: "Failed workflow listing",
-            threads: .threads([T3ThreadSummary(threadId: "t", status: "running")]),
-            workflows: .unavailable,
+            )],
             expected: .unavailable
         ),
     ]
@@ -195,44 +189,50 @@ struct T3DecisionTests {
 
     static func server(
         _ id: String, environmentID: String = "e", linked: [String] = [],
-        threads: T3ThreadReading = .threads([T3ThreadSummary(threadId: "t", status: "running")]),
-        workflows: T3WorkflowReading
+        workflows: [T3WorkflowRunSummary]? = nil, failure: T3Error? = nil
     ) -> T3ServerReading {
-        T3ServerReading(
+        let running = T3ThreadReading.threads([T3ThreadSummary(threadId: "t", status: "running")])
+        let own = T3EnvironmentReading(
+            info: T3EnvironmentInfo(id: environmentID, label: environmentID),
+            threads: failure == nil ? running : .unavailable
+        )
+        return T3ServerReading(
             serverID: id, environmentID: environmentID,
-            environments: ([environmentID] + linked).map {
-                T3EnvironmentReading(info: T3EnvironmentInfo(id: $0, label: $0), threads: threads)
+            environments: [own] + linked.map {
+                T3EnvironmentReading(
+                    info: T3EnvironmentInfo(id: $0, label: $0), threads: .unavailable
+                )
             },
-            workflows: workflows
+            workflows: workflows, failure: failure
         )
     }
 
-    static let unboundRun = T3WorkflowReading.runs([T3WorkflowRunSummary(
+    static let unboundRun = [T3WorkflowRunSummary(
         runId: "r", status: "running", steps: [T3WorkflowStepSummary(name: "one")]
-    )])
+    )]
 
     static let serverRows = [
-        ServerRow(
-            name: "A failed workflow listing covers linked environments",
-            servers: [server("a", linked: ["f"], workflows: .unavailable)],
-            expected: ["e": .unavailable, "f": .unavailable]
-        ),
         ServerRow(
             name: "An unbound step seen from two servers counts once",
             servers: [server("a", workflows: unboundRun), server("b", workflows: unboundRun)],
             expected: ["e": .count(2)]
         ),
         ServerRow(
-            name: "A failed server keeps a healthy reading of the same environment",
-            servers: [server("a", workflows: unboundRun),
-                      server("b", threads: .unavailable, workflows: .unavailable)],
-            expected: ["e": .count(2)]
+            name: "A failed server blanks an environment that another server reads",
+            servers: [server("a", workflows: unboundRun), server("b", failure: .unreachable)],
+            expected: ["e": .unavailable]
         ),
         ServerRow(
-            name: "A healthy server without thread access leaves the reading incomplete",
-            servers: [server("a", threads: .unavailable, workflows: unboundRun),
-                      server("b", workflows: .unavailable)],
-            expected: ["e": .unavailable]
+            name: "A server that fails after listing links blanks a directly connected linked host",
+            servers: [server("a", linked: ["f"], failure: .unreachable),
+                      server("b", environmentID: "f", workflows: unboundRun)],
+            expected: ["e": .unavailable, "f": .unavailable]
+        ),
+        ServerRow(
+            name: "An expired link on a healthy server keeps a directly connected host",
+            servers: [server("a", linked: ["f"]),
+                      server("b", environmentID: "f", workflows: unboundRun)],
+            expected: ["e": .count(1), "f": .count(2)]
         ),
     ]
 
@@ -264,5 +264,21 @@ struct T3DecisionTests {
             return ([page], cursors[page])
         }
         #expect(items?.count == expectedPages)
+    }
+}
+
+extension T3DecisionTests {
+    @Test(arguments: [
+        ("data: {\"id\":7}\n\n", " {\"id\":7}\n"),
+        ("event: message\r\ndata: {\"id\":7}\r\n\r\n", " {\"id\":7}\n"),
+        ("data: {\"method\":\"m\"}\n\ndata: {\"id\":7}\n\n", " {\"id\":7}\n"),
+        ("data: {\ndata: \"id\":7}\n\n", " {\n \"id\":7}\n"),
+        ("data: {\"id\":7,\"a\":\"b\u{2028}c\u{85}d\"}\n\n",
+         " {\"id\":7,\"a\":\"b\u{2028}c\u{85}d\"}\n"),
+        ("data: {\"id\":8}\n\n", nil),
+    ] as [(String, String?)])
+    func eventStream(body: String, expected: String?) {
+        let event = try? T3MCPClient.event(answering: 7, in: Data(body.utf8))
+        #expect(event == expected.map { Data($0.utf8) })
     }
 }
