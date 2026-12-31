@@ -20,4 +20,27 @@ public final class PreferencesStore: @unchecked Sendable {
         get { defaults.bool(forKey: "onboardingComplete") }
         set { defaults.set(newValue, forKey: "onboardingComplete") }
     }
+
+    public var notificationsEnabled: Bool {
+        get { defaults.bool(forKey: "notificationsEnabled") }
+        set { defaults.set(newValue, forKey: "notificationsEnabled") }
+    }
+
+    public var mutedNotifications: [MutedNotification] {
+        get { decoded(forKey: "mutedNotifications") ?? [] }
+        set { encode(newValue, forKey: "mutedNotifications") }
+    }
+
+    public var redNotificationState: [NotificationKey: RedConditionState]? {
+        get { decoded(forKey: "redNotificationState") }
+        set { encode(newValue, forKey: "redNotificationState") }
+    }
+
+    private func decoded<Value: Decodable>(forKey key: String) -> Value? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
+    }
+
+    private func encode(_ value: (some Encodable)?, forKey key: String) {
+        defaults.set(value.flatMap { try? JSONEncoder().encode($0) }, forKey: key)
+    }
 }

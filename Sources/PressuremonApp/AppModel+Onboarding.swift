@@ -53,6 +53,7 @@ extension AppModel {
             setupState.phase = .discovering
         }
         showingSettings = true
+        Task { await refreshNotificationAuthorization() }
         startRefresh()
     }
 
@@ -81,6 +82,7 @@ extension AppModel {
         if sameServer {
             collapseExpandedIfHidden()
         } else {
+            resetRedState()
             cancelAllDrilldowns()
             snapshot = FleetSnapshot()
             expandedID = nil
@@ -287,6 +289,7 @@ extension AppModel {
         }
         preferences.hiddenHostIDs = hiddenHostIDs
         if !included {
+            clearNotifications(for: hosts)
             collapseExpandedIfHidden()
         }
     }

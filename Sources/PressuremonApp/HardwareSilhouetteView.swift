@@ -67,26 +67,12 @@ struct HardwareIdentity {
             displayName = entry.displayName
             image = Self.catalogImages[entry.id] ?? nil
         } else if operatingSystem == .macOS {
-            let type = Self.appleType(for: hardware.productCode)
+            let type = hardware.appleDeviceType ?? UTType("com.apple.mac")
             displayName = type?.localizedDescription ?? fallbackName
             image = NSWorkspace.shared.icon(for: type ?? .item)
         } else {
             displayName = "Linux server"
             image = nil
         }
-    }
-
-    private static func appleType(for productCode: String?) -> UTType? {
-        if let productCode, !productCode.isEmpty,
-           let type = UTType(
-               tag: productCode,
-               tagClass: UTTagClass(rawValue: "com.apple.device-model-code"),
-               conformingTo: nil
-           ),
-           !type.isDynamic
-        {
-            return type
-        }
-        return UTType("com.apple.mac")
     }
 }

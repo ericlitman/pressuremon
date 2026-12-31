@@ -1,6 +1,7 @@
 import Foundation
 import PressuremonKit
 import SwiftUI
+import UserNotifications
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -21,6 +22,9 @@ final class AppModel: ObservableObject {
     @Published var onboarding: Bool
     @Published var showingSettings = false
     @Published var setupState: OnboardingState
+    @Published var notificationsEnabled: Bool
+    @Published var notificationAuthorization: UNAuthorizationStatus = .notDetermined
+    @Published var mutedNotifications: [MutedNotification]
     let preferences: PreferencesStore
     let client: NetdataClient
     let discovery: DiscoveryService
@@ -29,6 +33,10 @@ final class AppModel: ObservableObject {
     let tailscalePeers: FetchPeers
     let runDiscovery: (@MainActor (Int) async -> Void)?
     let pollInterval: Duration
+    let notificationClient: any NotificationClient
+    var notificationEnableTask: Task<Void, Never>?
+    var redStateTracker: RedStateTracker
+    var pendingExpandHostID: String?
     var isPopoverOpen = false
     var pollingTask: Task<Void, Never>?
     var pollingGeneration = 0
@@ -52,7 +60,8 @@ final class AppModel: ObservableObject {
         fetchDrilldown: FetchDrilldown? = nil,
         tailscalePeers: FetchPeers? = nil,
         runDiscovery: (@MainActor (Int) async -> Void)? = nil,
-        pollInterval: Duration = .seconds(5)
+        pollInterval: Duration = .seconds(5),
+        notificationClient: (any NotificationClient)? = nil
     ) {
         let client = NetdataClient()
         let discovery = DiscoveryService()
@@ -70,6 +79,13 @@ final class AppModel: ObservableObject {
         self.tailscalePeers = tailscalePeers ?? discovery.tailscalePeers
         self.runDiscovery = runDiscovery
         self.pollInterval = pollInterval
+        self.notificationClient = notificationClient ?? (
+            UserNotificationClient.isBundledApp
+                ? UserNotificationClient() : NoopNotificationClient()
+        )
+        notificationsEnabled = preferences.notificationsEnabled
+        mutedNotifications = preferences.mutedNotifications
+        redStateTracker = RedStateTracker(persistedConditions: preferences.redNotificationState)
         hiddenHostIDs = preferences.hiddenHostIDs
         onboarding = !preferences.onboardingComplete
         setupState = OnboardingState(launchAtLogin: Self.isLaunchAtLoginEnabled())
@@ -120,6 +136,10 @@ final class AppModel: ObservableObject {
             return
         }
         guard let parent = preferences.selectedParentURL else { return }
+        if notificationsEnabled {
+            await refreshNotificationAuthorization()
+            guard isCurrent(generation) else { return }
+        }
         do {
             let peers = await currentPeers()
             let updated = try await fetchFleet(parent, snapshot.history, peers)
@@ -128,8 +148,11 @@ final class AppModel: ObservableObject {
             lastUpdated = updated.collectedAt
             lastError = nil
             refreshExpandedDrawer(with: updated)
+            resolvePendingExpansion()
+            await evaluateNotifications(for: updated)
         } catch {
             guard isCurrent(generation) else { return }
+            clearPendingNotifications()
             lastError = error.localizedDescription
         }
     }
@@ -146,9 +169,15 @@ final class AppModel: ObservableObject {
         startPolling(after: startRefresh())
     }
 
+    var backgroundTimerInterval: TimeInterval {
+        !isPopoverOpen && isNotificationMonitoringActive ? 60 : 300
+    }
+
     func setTimer() {
+        let interval = backgroundTimerInterval
+        guard timer?.timeInterval != interval else { return }
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.handleBackgroundTimerTick()
             }
@@ -165,6 +194,7 @@ final class AppModel: ObservableObject {
 
     func handlePopoverClosed() {
         isPopoverOpen = false
+        setTimer()
         stopPolling()
         if showingSettings {
             closeSettings()
@@ -180,6 +210,8 @@ final class AppModel: ObservableObject {
 
     func handlePopoverOpened() {
         isPopoverOpen = true
+        setTimer()
+        Task { await refreshNotificationAuthorization() }
         guard isShowingSetup else {
             guard preferences.selectedParentURL != nil else { return }
             invalidatePeerCache()

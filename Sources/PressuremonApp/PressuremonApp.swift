@@ -43,8 +43,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             name: NSApplication.didResignActiveNotification,
             object: NSApp
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBecomeActive),
+            name: NSApplication.didBecomeActiveNotification,
+            object: NSApp
+        )
+        model.notificationClient.onMuteAction = { [model] key, hostName in
+            model.muteNotification(hostID: key.hostID, metric: key.metric, hostName: hostName)
+        }
+        model.notificationClient.onOpenHost = { [weak self] hostID in
+            self?.openHostFromNotification(hostID)
+        }
         model.setTimer()
-        Task { await model.refresh() }
+        Task {
+            await model.refreshNotificationAuthorization()
+            await model.refresh()
+        }
     }
 
     func applicationWillTerminate(_: Notification) {
@@ -79,18 +94,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func togglePopover() {
-        guard let button = statusItem.button else { return }
         if popover.isShown {
             popover.performClose(nil)
         } else {
-            NSApp.activate()
-            popover.show(
-                relativeTo: button.bounds,
-                of: button,
-                preferredEdge: .minY
-            )
-            popover.contentViewController?.view.window?.makeKey()
+            showPopover()
         }
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private func openHostFromNotification(_ hostID: String) {
+        if model.showingSettings {
+            model.closeSettings()
+        }
+        if model.onboarding, model.preferences.onboardingComplete {
+            model.closeOnboarding()
+        }
+        model.expandHost(hostID)
+        showPopover()
+    }
+
+    @objc private func handleBecomeActive() {
+        Task { await model.refreshNotificationAuthorization() }
     }
 
     @objc private func handleResignActive() {

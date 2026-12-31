@@ -200,16 +200,21 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("APP")
                 .padding(.top, 6)
-            HStack {
-                Text("Launch at login")
-                Spacer()
-                Toggle("Launch at login", isOn: Binding(
-                    get: { model.setupState.launchAtLogin },
-                    set: { model.setLaunchAtLogin($0) }
-                ))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Theme.action)
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Launch at login")
+                    Spacer()
+                    Toggle("Launch at login", isOn: Binding(
+                        get: { model.setupState.launchAtLogin },
+                        set: { model.setLaunchAtLogin($0) }
+                    ))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Theme.action)
+                }
+                .padding(.horizontal, 12).frame(minHeight: 38)
+                Theme.hairline.frame(height: 1)
+                NotificationSettingsView(model: model)
             }
-            .padding(.horizontal, 12).frame(minHeight: 38).settingsCard()
+            .settingsCard()
         }
     }
 
