@@ -41,7 +41,6 @@ extension AppModel {
             guard granted else { return }
             notificationsEnabled = true
             preferences.notificationsEnabled = true
-            evaluateNotifications(for: snapshot)
             setTimer()
         }
     }
@@ -51,7 +50,7 @@ extension AppModel {
         guard status != notificationAuthorization else { return }
         notificationAuthorization = status
         if status == .denied {
-            notificationClient.removeAllDelivered()
+            resetRedState()
         }
         setTimer()
     }
@@ -62,8 +61,9 @@ extension AppModel {
         )
     }
 
-    func evaluateNotifications(for snapshot: FleetSnapshot) {
+    func evaluateNotifications(for snapshot: FleetSnapshot) async {
         guard isNotificationMonitoringActive else { return }
+        let prior = redStateTracker.conditions
         let evaluation = redStateTracker.evaluate(
             snapshot: snapshot,
             hiddenHostIDs: hiddenHostIDs,
@@ -73,9 +73,21 @@ extension AppModel {
         if !evaluation.identifiersToClear.isEmpty {
             notificationClient.removeDelivered(identifiers: evaluation.identifiersToClear)
         }
-        if !evaluation.notificationsToSend.isEmpty {
-            Task { await notificationClient.deliver(evaluation.notificationsToSend) }
+        guard !evaluation.notificationsToSend.isEmpty else { return }
+        let delivered = await notificationClient.deliver(evaluation.notificationsToSend)
+        for key in evaluation.notificationsToSend.map(\.key) {
+            if !delivered.contains(key) {
+                redStateTracker.revertFailedDelivery(key, to: prior[key])
+            } else if redStateTracker.conditions[key] != .suppressed(delivered: true) {
+                notificationClient.removeDelivered(identifiers: [key.notificationIdentifier])
+            }
         }
+        persistRedState()
+    }
+
+    func clearPendingNotifications() {
+        redStateTracker.clearPending()
+        persistRedState()
     }
 
     func resetRedState() {

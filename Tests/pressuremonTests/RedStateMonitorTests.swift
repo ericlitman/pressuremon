@@ -9,6 +9,8 @@ struct RedStateMonitorTests {
         var hidden: Set<String> = []
         var muted: Set<NotificationKey> = []
         var relaunch = false
+        var fetchFails = false
+        var deliveryFails = false
         var sends: [String] = []
         var clears: [String] = []
     }
@@ -210,7 +212,7 @@ struct RedStateMonitorTests {
         ]),
     ]
 
-    @Test(arguments: thresholds + windows + exclusions + baselines)
+    @Test(arguments: thresholds + windows + failures + exclusions + baselines)
     func decisions(scenario: Scenario) throws {
         var tracker = RedStateTracker(persistedConditions: scenario.startsArmed ? [:] : nil)
         for step in scenario.steps {
@@ -220,6 +222,11 @@ struct RedStateMonitorTests {
                     [NotificationKey: RedConditionState]?.self, from: saved
                 ))
             }
+            if step.fetchFails {
+                tracker.clearPending()
+                continue
+            }
+            let prior = tracker.conditions
             let evaluation = tracker.evaluate(
                 snapshot: FleetSnapshot(
                     hosts: step.hosts, collectedAt: Date(timeIntervalSince1970: step.time)
@@ -230,6 +237,11 @@ struct RedStateMonitorTests {
             let sent = evaluation.notificationsToSend.map(\.key.notificationIdentifier)
             #expect(sent == step.sends, "t=\(step.time)")
             #expect(evaluation.identifiersToClear == step.clears, "t=\(step.time)")
+            if step.deliveryFails {
+                for key in evaluation.notificationsToSend.map(\.key) {
+                    tracker.revertFailedDelivery(key, to: prior[key])
+                }
+            }
         }
     }
 
@@ -248,4 +260,29 @@ struct RedStateMonitorTests {
     func macBookDetection(host: HostTelemetry, expected: Bool) {
         #expect(host.isMacBook == expected)
     }
+}
+
+private extension RedStateMonitorTests {
+    static let failures = [
+        Scenario(name: "failed fetch restarts the window", steps: [
+            Step(time: 0, hosts: [host(cpu: 95)]),
+            Step(time: 60, hosts: [], fetchFails: true),
+            Step(time: 360, hosts: [host(cpu: 95)]),
+            Step(time: 659, hosts: [host(cpu: 95)]),
+            Step(time: 660, hosts: [host(cpu: 95)], sends: ["cpu:studio"]),
+        ]),
+        Scenario(name: "failed fetch keeps suppression", steps: [
+            Step(time: 0, hosts: [host(disk: 95)]),
+            Step(time: 300, hosts: [host(disk: 95)], sends: ["disk:studio"]),
+            Step(time: 360, hosts: [], fetchFails: true),
+            Step(time: 720, hosts: [host(disk: 95)]),
+            Step(time: 1020, hosts: [host(disk: 95)]),
+        ]),
+        Scenario(name: "failed delivery retries until delivered", steps: [
+            Step(time: 0, hosts: [host(cpu: 95)]),
+            Step(time: 300, hosts: [host(cpu: 95)], deliveryFails: true, sends: ["cpu:studio"]),
+            Step(time: 360, hosts: [host(cpu: 95)], sends: ["cpu:studio"]),
+            Step(time: 420, hosts: [host(cpu: 95)]),
+        ]),
+    ]
 }

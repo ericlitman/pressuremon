@@ -136,6 +136,10 @@ final class AppModel: ObservableObject {
             return
         }
         guard let parent = preferences.selectedParentURL else { return }
+        if notificationsEnabled {
+            await refreshNotificationAuthorization()
+            guard isCurrent(generation) else { return }
+        }
         do {
             let peers = await currentPeers()
             let updated = try await fetchFleet(parent, snapshot.history, peers)
@@ -144,10 +148,11 @@ final class AppModel: ObservableObject {
             lastUpdated = updated.collectedAt
             lastError = nil
             refreshExpandedDrawer(with: updated)
-            evaluateNotifications(for: updated)
             resolvePendingExpansion()
+            await evaluateNotifications(for: updated)
         } catch {
             guard isCurrent(generation) else { return }
+            clearPendingNotifications()
             lastError = error.localizedDescription
         }
     }

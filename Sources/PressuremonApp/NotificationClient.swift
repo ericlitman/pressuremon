@@ -8,7 +8,7 @@ protocol NotificationClient: AnyObject {
     var onOpenHost: (@MainActor (String) -> Void)? { get set }
     func authorizationStatus() async -> UNAuthorizationStatus
     func requestAuthorization() async -> Bool
-    func deliver(_ events: [NotificationEvent]) async
+    func deliver(_ events: [NotificationEvent]) async -> Set<NotificationKey>
     func removeDelivered(identifiers: [String])
     func removeAllDelivered()
 }
@@ -25,7 +25,10 @@ final class NoopNotificationClient: NotificationClient {
         false
     }
 
-    func deliver(_: [NotificationEvent]) async {}
+    func deliver(_: [NotificationEvent]) async -> Set<NotificationKey> {
+        []
+    }
+
     func removeDelivered(identifiers _: [String]) {}
     func removeAllDelivered() {}
 }
@@ -56,7 +59,8 @@ final class UserNotificationClient: NSObject, NotificationClient, UNUserNotifica
         await (try? center.requestAuthorization(options: [.alert, .sound])) ?? false
     }
 
-    func deliver(_ events: [NotificationEvent]) async {
+    func deliver(_ events: [NotificationEvent]) async -> Set<NotificationKey> {
+        var delivered: Set<NotificationKey> = []
         for event in events {
             let identifier = event.key.notificationIdentifier
             activeCategories[identifier] = UNNotificationCategory(
@@ -77,10 +81,17 @@ final class UserNotificationClient: NSObject, NotificationClient, UNUserNotifica
                 "hostName": event.hostName,
                 "metric": event.key.metric.rawValue,
             ]
-            try? await center.add(
-                UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-            )
+            do {
+                try await center.add(
+                    UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+                )
+                delivered.insert(event.key)
+            } catch {
+                activeCategories[identifier] = nil
+                registerCategories()
+            }
         }
+        return delivered
     }
 
     func removeDelivered(identifiers: [String]) {

@@ -243,6 +243,18 @@ public struct RedStateTracker: Sendable, Equatable {
         }
     }
 
+    public mutating func clearPending() {
+        dropPending(absentFrom: [])
+    }
+
+    public mutating func revertFailedDelivery(
+        _ key: NotificationKey, to prior: RedConditionState?
+    ) {
+        if conditions[key] == .suppressed(delivered: true) {
+            conditions[key] = prior
+        }
+    }
+
     private mutating func establishBaseline(
         hosts: [HostTelemetry], mutedKeys: Set<NotificationKey>
     ) {
