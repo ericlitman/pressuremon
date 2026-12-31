@@ -175,22 +175,22 @@ final class AppModelRefreshTests {
         try await fleet.next().resume(returning: snapshot(at: 1))
         try await eventually { !model.isRefreshing }
 
-        model.openOnboarding()
+        model.openSettings()
         try await expectNoFurtherFetches(for: .milliseconds(250))
         #expect(fleet.startCount == 1)
 
-        model.closeOnboarding()
+        model.closeSettings()
         let resumed = try await fleet.next()
         try await expectNoFurtherFetches()
         #expect(fleet.startCount == 2)
         resumed.resume(returning: snapshot(at: 2))
         let polled = try await fleet.next()
 
-        model.openOnboarding()
+        model.openSettings()
         model.handlePopoverClosed()
         polled.resume(returning: snapshot(at: 3))
         try await expectNoFurtherFetches(for: .milliseconds(250))
-        #expect(!model.onboarding)
+        #expect(!model.showingSettings)
         #expect(model.lastUpdated == Date(timeIntervalSince1970: 2))
     }
 
@@ -200,7 +200,7 @@ final class AppModelRefreshTests {
         try await fleet.next().resume(returning: snapshot(at: 1))
         try await eventually { !model.isRefreshing }
 
-        model.openOnboarding()
+        model.openSettings()
         try await eventually { !model.isRefreshing }
         var refreshing: [Bool] = []
         let observation = model.$isRefreshing.sink { refreshing.append($0) }

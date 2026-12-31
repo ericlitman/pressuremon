@@ -12,7 +12,7 @@ struct PeerCache {
 
 extension AppModel {
     func handleBackgroundTimerTick() {
-        guard !onboarding, preferences.selectedParentURL != nil else {
+        guard !isShowingSetup, preferences.selectedParentURL != nil else {
             stalledRefreshGeneration = nil
             return
         }
@@ -68,7 +68,7 @@ extension AppModel {
 
     func startPolling(after refresh: Task<Void, Never>) {
         stopPolling()
-        guard isPopoverOpen, !onboarding, preferences.selectedParentURL != nil else { return }
+        guard isPopoverOpen, !isShowingSetup, preferences.selectedParentURL != nil else { return }
         let generation = pollingGeneration
         pollingTask = Task { await poll(after: refresh, generation: generation) }
     }

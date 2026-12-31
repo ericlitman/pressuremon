@@ -1,7 +1,94 @@
 import Foundation
 import PressuremonKit
+import ServiceManagement
 
 extension AppModel {
+    static func isLaunchAtLoginEnabled() -> Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            let service = SMAppService.mainApp
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+            setupState.launchAtLogin = service.status == .enabled
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+            setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
+        }
+    }
+
+    func closeOnboarding() {
+        clearManualProbe()
+        cancelRefresh()
+        onboarding = false
+        guard preferences.selectedParentURL != nil else { return }
+        if isPopoverOpen || snapshot.hosts.isEmpty {
+            startPolling(after: startRefresh())
+        }
+    }
+
+    func openSettings() {
+        stopPolling()
+        cancelRefresh()
+        clearManualProbe()
+        userSelectedCandidate = false
+        manualCandidateIDs = []
+        lastError = nil
+        setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
+        if let saved = preferences.selectedParentURL {
+            let seed = DiscoveryCandidate(baseURL: saved, snapshot: snapshot)
+            setupState.candidates = [seed]
+            setupState.selectedCandidateID = saved.absoluteString
+            setupState.phase = .ready
+        } else {
+            setupState.candidates = []
+            setupState.selectedCandidateID = nil
+            setupState.phase = .discovering
+        }
+        showingSettings = true
+        startRefresh()
+    }
+
+    func closeSettings() {
+        clearManualProbe()
+        cancelRefresh()
+        showingSettings = false
+        guard preferences.selectedParentURL != nil else { return }
+        if isPopoverOpen || snapshot.hosts.isEmpty {
+            startPolling(after: startRefresh())
+        }
+    }
+
+    func selectSettingsServer(_ candidate: DiscoveryCandidate) {
+        applySelectedServer(candidate)
+        selectCandidate(candidate.id)
+    }
+
+    func applySelectedServer(_ candidate: DiscoveryCandidate) {
+        let sameServer = preferences.selectedParentURL == candidate.baseURL
+            && !snapshot.hosts.isEmpty
+        invalidatePeerCache()
+        preferences.selectedParentURL = candidate.baseURL
+        lastError = nil
+        if sameServer {
+            collapseExpandedIfHidden()
+        } else {
+            cancelAllDrilldowns()
+            snapshot = FleetSnapshot()
+            expandedID = nil
+            drilldowns = [:]
+            drilldownErrors = [:]
+            loadingIDs = []
+            lastUpdated = nil
+        }
+    }
+
     var selectedCandidate: DiscoveryCandidate? {
         setupState.candidates.first { $0.id == setupState.selectedCandidateID }
     }
@@ -73,7 +160,10 @@ extension AppModel {
     }
 
     private func pruneCandidates() {
-        let retainedIDs = discoveredCandidateIDs.union(manualCandidateIDs)
+        var retainedIDs = discoveredCandidateIDs.union(manualCandidateIDs)
+        if showingSettings, let savedID = preferences.selectedParentURL?.absoluteString {
+            retainedIDs.insert(savedID)
+        }
         guard !retainedIDs.isEmpty || !preferences.onboardingComplete else { return }
         rankCandidates(setupState.candidates.filter { retainedIDs.contains($0.id) })
     }
@@ -140,7 +230,11 @@ extension AppModel {
         setupState.candidates.removeAll { $0.id == candidate.id }
         setupState.candidates.append(candidate)
         manualCandidateIDs.insert(candidate.id)
-        selectCandidate(candidate.id)
+        if showingSettings {
+            selectSettingsServer(candidate)
+        } else {
+            selectCandidate(candidate.id)
+        }
         setupState.manualURL = ""
         backFromManual()
     }
