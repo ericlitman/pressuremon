@@ -18,6 +18,7 @@ extension AppModel {
     func openSettings() {
         setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
         showingSettings = true
+        stopPolling()
         discoverServers()
         t3Sessions.discoverLocal()
     }
@@ -26,6 +27,9 @@ extension AppModel {
         settingsDiscoveryTask?.cancel()
         clearManualProbe()
         showingSettings = false
+        if isPopoverOpen {
+            startPolling(after: startRefresh())
+        }
     }
 
     private func discoverServers() {

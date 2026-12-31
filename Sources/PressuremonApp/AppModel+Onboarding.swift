@@ -180,6 +180,8 @@ extension AppModel {
             }
         }
         preferences.hiddenHostIDs = hiddenHostIDs
-        collapseHiddenDrawer()
+        if !included {
+            collapseExpandedIfHidden()
+        }
     }
 }
