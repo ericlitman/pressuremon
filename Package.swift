@@ -26,6 +26,10 @@ let package = Package(
             name: "PressuremonApp",
             dependencies: ["PressuremonKit"],
             path: "Sources/PressuremonApp",
+            resources: [
+                .copy("Resources/pressure_mon_menubar_16.png"),
+                .copy("Resources/pressure_mon_menubar_16@2x.png"),
+            ],
             swiftSettings: [.enableUpcomingFeature("ApproachableConcurrency")]
         ),
         .testTarget(
