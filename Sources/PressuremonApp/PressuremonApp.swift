@@ -9,7 +9,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popover: NSPopover!
     private var sizeObserver: AnyCancellable?
     private var globalClickMonitor: Any?
-    private let model = AppModel()
+    private var model: AppModel!
+
+    override init() {
+        super.init()
+        model = AppModel(updater: UpdaterController.make { [weak self] in
+            self?.closePopoverIfShown()
+        })
+    }
 
     func applicationDidFinishLaunching(_: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -46,13 +53,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             name: NSApplication.didBecomeActiveNotification,
             object: NSApp
         )
-        model.notificationClient.onMuteAction = { [model] key, hostName in
-            model.muteNotification(hostID: key.hostID, metric: key.metric, hostName: hostName)
+        model.notificationClient.onMuteAction = { [weak self] key, hostName in
+            self?.model.muteNotification(hostID: key.hostID, metric: key.metric, hostName: hostName)
         }
         model.notificationClient.onOpenHost = { [weak self] hostID in
             self?.openHostFromNotification(hostID)
         }
         model.setTimer()
+        model.updater?.start()
         Task {
             await model.refreshNotificationAuthorization()
             await model.refresh()

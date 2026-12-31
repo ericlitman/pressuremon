@@ -1,0 +1,134 @@
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: xcode-27
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Require release configuration
+        env:
+          MARKETING_VERSION: ${{ inputs.version }}
+          MAC_DEVELOPER_ID_P12_BASE64: ${{ secrets.MAC_DEVELOPER_ID_P12_BASE64 }}
+          MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          : "${MAC_DEVELOPER_ID_P12_BASE64:?}" "${MAC_DEVELOPER_ID_P12_PASSWORD:?}"
+          : "${MARKETING_VERSION:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${ASC_PRIVATE_KEY:?}"
+          : "${SPARKLE_PRIVATE_ED_KEY:?}" "${APPLE_TEAM_ID:?}" "${SPARKLE_PUBLIC_ED_KEY:?}"
+          python3 - <<'PY'
+          import os
+          import re
+
+          version = os.environ["MARKETING_VERSION"]
+          if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+              raise SystemExit(f"version must be MAJOR.MINOR.PATCH, got {version!r}")
+          PY
+      - name: Install Blood 0.0.26
+        run: |
+          archive="$RUNNER_TEMP/blood-0.0.26-macos-arm64.tar.gz"
+          curl -fsSL -o "$archive" \
+            https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz
+          echo "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028  $archive" |
+            shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "BLOOD=$RUNNER_TEMP/blood/blood" >> "$GITHUB_ENV"
+      - name: Install Developer ID certificate
+        id: signing
+        env:
+          MAC_DEVELOPER_ID_P12_BASE64: ${{ secrets.MAC_DEVELOPER_ID_P12_BASE64 }}
+          MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: scripts/release-signing.sh setup-keychain
+      - name: Build and sign Pressuremon.app
+        env:
+          RELEASE_BUILD: '1'
+          MARKETING_VERSION: ${{ inputs.version }}
+          SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.SIGN_IDENTITY }}
+        run: ./scripts/package-app.sh
+      - name: Notarize Pressuremon.app and Pressuremon.dmg
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.SIGN_IDENTITY }}
+        run: |
+          key="$RUNNER_TEMP/pressuremon-signing/AuthKey.p8"
+          (umask 077 && printf '%s\n' "$ASC_PRIVATE_KEY" > "$key")
+          notarize() {
+            local artifact="$1" result="$RUNNER_TEMP/notary.json"
+            set -- --key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"
+            if ! xcrun notarytool submit "$artifact" "$@" --wait --output-format json > "$result" ||
+              [ "$(jq -r .status "$result")" != Accepted ]; then
+              cat "$result"
+              xcrun notarytool log "$(jq -er .id "$result")" "$@"
+              exit 1
+            fi
+          }
+
+          app=.build/Pressuremon.app
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Pressuremon.zip"
+          notarize "$RUNNER_TEMP/Pressuremon.zip"
+          xcrun stapler staple "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+          stage="$RUNNER_TEMP/dmg"
+          mkdir "$stage" dist
+          ditto "$app" "$stage/Pressuremon.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Pressuremon -srcfolder "$stage" -format UDZO dist/Pressuremon.dmg
+          codesign --sign "$SIGN_IDENTITY" --timestamp dist/Pressuremon.dmg
+          notarize dist/Pressuremon.dmg
+          xcrun stapler staple dist/Pressuremon.dmg
+          xcrun stapler validate dist/Pressuremon.dmg
+      - name: Generate and verify appcast
+        env:
+          MARKETING_VERSION: ${{ inputs.version }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          tag="v$MARKETING_VERSION"
+          releases="https://github.com/${GITHUB_REPOSITORY}/releases"
+          printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" |
+            .build/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file - \
+              --download-url-prefix "$releases/download/$tag/" \
+              --link "$releases/tag/$tag" -o dist/appcast.xml dist
+          scripts/release-signing.sh verify-appcast \
+            --appcast dist/appcast.xml --archive dist/Pressuremon.dmg \
+            --url "$releases/download/$tag/Pressuremon.dmg" \
+            --release-url "$releases/tag/$tag" \
+            --version "$MARKETING_VERSION" --short-version "$MARKETING_VERSION" \
+            --public-key "$SPARKLE_PUBLIC_ED_KEY"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKETING_VERSION: ${{ inputs.version }}
+        run: |
+          tag="v$MARKETING_VERSION"
+          git push origin "HEAD:refs/tags/$tag"
+          gh release create "$tag" --verify-tag \
+            --title "Pressuremon $tag" --generate-notes \
+            dist/Pressuremon.dmg dist/appcast.xml
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml" |
+            cmp - dist/appcast.xml
+      - name: Remove signing credentials
+        if: always()
+        run: scripts/release-signing.sh cleanup
