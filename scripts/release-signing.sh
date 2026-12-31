@@ -23,16 +23,9 @@ if not tag and os.environ.get("GITHUB_REF_TYPE") == "tag":
 version = re.fullmatch(r"v?([0-9]+\.[0-9]+\.[0-9]+)", tag or "")
 if not version:
     raise SystemExit(f"Expected vMAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH, got {tag!r}")
-build = os.environ.get("CURRENT_PROJECT_VERSION") or os.environ.get("GITHUB_RUN_NUMBER") or ""
-if not re.fullmatch(r"[1-9][0-9]*", build):
-    raise SystemExit(f"Expected a positive integer build number, got {build!r}")
-prerelease = os.environ.get("INPUT_PRERELEASE") or "false"
-if prerelease not in ("true", "false"):
-    raise SystemExit(f"Expected INPUT_PRERELEASE to be true or false, got {prerelease!r}")
 print(f"MARKETING_VERSION={version[1]}")
-print(f"CURRENT_PROJECT_VERSION={build}")
+print(f"CURRENT_PROJECT_VERSION={version[1]}")
 print(f"RELEASE_TAG=v{version[1]}")
-print(f"PRERELEASE={prerelease}")
 PY
     )
     printf '%s\n' "$values" | emit
@@ -66,8 +59,10 @@ else:
     build = build or "1"
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
     raise SystemExit(f"MARKETING_VERSION must be MAJOR.MINOR.PATCH, got {version!r}")
-if not re.fullmatch(r"[1-9][0-9]*", build):
-    raise SystemExit(f"CURRENT_PROJECT_VERSION must be a positive integer, got {build!r}")
+if not re.fullmatch(r"[1-9][0-9]*|[0-9]+\.[0-9]+\.[0-9]+", build):
+    raise SystemExit(
+        f"CURRENT_PROJECT_VERSION must be a positive integer or MAJOR.MINOR.PATCH, got {build!r}"
+    )
 
 info = {
     "CFBundleExecutable": "Pressuremon",
@@ -228,14 +223,15 @@ SWIFT
 cleanup)
     state="${RUNNER_TEMP:?}/pressuremon-signing"
     keychain="$state/signing.keychain-db"
+    status=0
     if [ -f "$keychain" ]; then
-        xargs security list-keychains -d user -s < "$state/search-list"
-        security delete-keychain "$keychain"
+        xargs security list-keychains -d user -s < "$state/search-list" || status=1
+        security delete-keychain "$keychain" || status=1
     fi
-    rm -f "$state/certificate.p12" "$state/search-list" "$state/AuthKey.p8"
-    if [ -d "$state" ]; then
-        rmdir "$state"
-    fi
+    rm -f "$keychain" "$state/certificate.p12" "$state/search-list" "$state/AuthKey.p8" ||
+        status=1
+    rmdir "$state" 2>/dev/null || true
+    exit "$status"
     ;;
 *)
     echo "usage: $0 version|write-plist|setup-keychain|verify-appcast|cleanup" >&2

@@ -15,7 +15,7 @@ public enum UpdatePolicy {
         let short = shortVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let build = buildVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !short.isEmpty else { return build }
-        return build.isEmpty ? short : "\(short) (\(build))"
+        return build.isEmpty || build == short ? short : "\(short) (\(build))"
     }
 
     private static func isAllowedFeed(_ feedURL: String, requireHTTPS: Bool) -> Bool {

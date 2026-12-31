@@ -61,6 +61,7 @@ struct UpdatePolicyTests {
 
     @Test(arguments: [
         Version(short: "1.2.3", build: "45", expected: "1.2.3 (45)"),
+        Version(short: "1.2.3", build: "1.2.3", expected: "1.2.3"),
         Version(short: "1.2.3", expected: "1.2.3"),
         Version(short: "1.2.3", build: " ", expected: "1.2.3"),
         Version(build: "45", expected: "45"),
@@ -84,25 +85,20 @@ struct ReleaseSigningTests {
         ["INPUT_VERSION": "1.2.3", "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "main"],
     ])
     func resolvesVersion(environment: [String: String]) throws {
-        let result = try runScript(
-            ["version"], environment.merging(["GITHUB_RUN_NUMBER": "45"]) { $1 }
-        )
+        let result = try runScript(["version"], environment)
         #expect(result.status == 0)
         #expect(result.output == """
         MARKETING_VERSION=1.2.3
-        CURRENT_PROJECT_VERSION=45
+        CURRENT_PROJECT_VERSION=1.2.3
         RELEASE_TAG=v1.2.3
-        PRERELEASE=false
 
         """)
     }
 
     @Test(arguments: [
-        ["INPUT_VERSION": "1.2", "GITHUB_RUN_NUMBER": "45"],
-        ["RELEASE_TAG": "v1.2.3-beta", "GITHUB_RUN_NUMBER": "45"],
-        ["GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "v1.2.3", "GITHUB_RUN_NUMBER": "45"],
-        ["INPUT_VERSION": "1.2.3", "GITHUB_RUN_NUMBER": "0"],
-        ["INPUT_VERSION": "1.2.3"],
+        ["INPUT_VERSION": "1.2"],
+        ["RELEASE_TAG": "v1.2.3-beta"],
+        ["GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "v1.2.3"],
     ])
     func rejectsInvalidVersion(environment: [String: String]) throws {
         #expect(try runScript(["version"], environment).status != 0)
@@ -111,7 +107,7 @@ struct ReleaseSigningTests {
     private static let release = [
         "RELEASE_BUILD": "1",
         "MARKETING_VERSION": "1.2.3",
-        "CURRENT_PROJECT_VERSION": "45",
+        "CURRENT_PROJECT_VERSION": "1.2.3",
         "SPARKLE_FEED_URL": "https://example.com/appcast.xml?a=1&b=2",
         "SPARKLE_PUBLIC_ED_KEY": validKey,
         "SIGN_IDENTITY": "Developer ID Application: Example (ABCDE12345)",
@@ -143,7 +139,7 @@ struct ReleaseSigningTests {
     @Test func releasePlistCarriesSparkleAndTransportSecurity() throws {
         let plist = try #require(try writePlist(Self.release))
         #expect(plist["CFBundleShortVersionString"] as? String == "1.2.3")
-        #expect(plist["CFBundleVersion"] as? String == "45")
+        #expect(plist["CFBundleVersion"] as? String == "1.2.3")
         #expect(plist["SUFeedURL"] as? String == Self.release["SPARKLE_FEED_URL"])
         #expect(plist["SUPublicEDKey"] as? String == validKey)
         #expect(plist["SUEnableAutomaticChecks"] as? Bool == true)
@@ -165,6 +161,9 @@ struct ReleaseSigningTests {
         ["SPARKLE_FEED_URL": "http://host.ts.net/a.xml", "SPARKLE_PUBLIC_ED_KEY": validKey],
         ["MARKETING_VERSION": "1.2"],
         ["CURRENT_PROJECT_VERSION": "0"],
+        ["CURRENT_PROJECT_VERSION": "0.0"],
+        ["CURRENT_PROJECT_VERSION": "1.2"],
+        ["CURRENT_PROJECT_VERSION": "abc"],
         release.merging(["MARKETING_VERSION": ""]) { $1 },
         release.merging(["CURRENT_PROJECT_VERSION": ""]) { $1 },
         release.merging(["SPARKLE_FEED_URL": ""]) { $1 },
@@ -182,7 +181,7 @@ struct ReleaseSigningTests {
         var testDescription: String
         var url = "https://example.com/v1.2.3/Pressuremon.dmg"
         var lengthOffset = 0
-        var version = "45"
+        var version = "1.2.3"
         var shortVersion = "1.2.3"
         var signedContent = "archive"
         var itemCount = 1
@@ -194,7 +193,7 @@ struct ReleaseSigningTests {
         Appcast(testDescription: "tampered signature", signedContent: "tampered"),
         Appcast(testDescription: "wrong URL", url: "https://example.com/other.dmg"),
         Appcast(testDescription: "wrong length", lengthOffset: 1),
-        Appcast(testDescription: "wrong version", version: "46"),
+        Appcast(testDescription: "wrong version", version: "1.2.4"),
         Appcast(testDescription: "wrong short version", shortVersion: "1.2.4"),
         Appcast(testDescription: "two items", itemCount: 2),
     ])
@@ -229,11 +228,32 @@ struct ReleaseSigningTests {
             "verify-appcast", "--appcast", appcastURL.path, "--archive", archiveURL.path,
             "--url", "https://example.com/v1.2.3/Pressuremon.dmg",
             "--release-url", "https://example.com/v1.2.3",
-            "--version", "45", "--short-version", "1.2.3",
+            "--version", "1.2.3", "--short-version", "1.2.3",
             "--public-key", key.publicKey.rawRepresentation.base64EncodedString(),
         ])
         #expect((result.status == 0) == appcast.passes, "\(result.output)")
         #expect(result.output.isEmpty == appcast.passes)
+    }
+
+    @Test func cleanupRemovesCredentialsWhenSecurityFails() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let security = directory.appendingPathComponent("security")
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: security)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: security.path
+        )
+        let state = directory.appendingPathComponent("pressuremon-signing")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        for name in ["signing.keychain-db", "certificate.p12", "search-list", "AuthKey.p8"] {
+            try Data("\"/login.keychain-db\"\n".utf8).write(to: state.appendingPathComponent(name))
+        }
+        let path = try #require(ProcessInfo.processInfo.environment["PATH"])
+        let result = try runScript(
+            ["cleanup"], ["RUNNER_TEMP": directory.path, "PATH": "\(directory.path):\(path)"]
+        )
+        #expect(result.status != 0)
+        #expect(!FileManager.default.fileExists(atPath: state.path))
     }
 
     private func writePlist(_ environment: [String: String]) throws -> [String: Any]? {

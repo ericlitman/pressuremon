@@ -8,23 +8,52 @@ on:
         description: Version to release (MAJOR.MINOR.PATCH)
         type: string
         required: true
-      prerelease:
-        description: Publish as a prerelease, which the update feed does not serve
-        type: boolean
-        default: false
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
 env:
   MASTRA_TELEMETRY_DISABLED: '1'
 jobs:
-  release:
-    runs-on: xcode-27
+  validate:
+    runs-on: ubuntu-24.04
     outputs:
+      commit: ${{ steps.commit.outputs.commit }}
       tag: ${{ steps.version.outputs.RELEASE_TAG }}
       marketing_version: ${{ steps.version.outputs.MARKETING_VERSION }}
       build_version: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Require a commit on main
+        id: commit
+        run: |
+          git fetch origin refs/heads/main
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: scripts/release-signing.sh version
+      - name: Require the release tag to match this commit
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.RELEASE_TAG }}
+        run: |
+          refs=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
+          tagged=$(tail -1 <<< "$refs" | cut -f1)
+          test -z "$tagged" || test "$tagged" = "$(git rev-parse HEAD)"
+  release:
+    needs: validate
+    runs-on: xcode-27
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
       - name: Require Swift 6.4
         run: |
           swift --version
@@ -44,19 +73,6 @@ jobs:
           : "${MAC_DEVELOPER_ID_P12_BASE64:?}" "${MAC_DEVELOPER_ID_P12_PASSWORD:?}"
           : "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${ASC_PRIVATE_KEY:?}"
           : "${SPARKLE_PRIVATE_ED_KEY:?}" "${APPLE_TEAM_ID:?}" "${SPARKLE_PUBLIC_ED_KEY:?}"
-      - name: Resolve version
-        id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
-        run: scripts/release-signing.sh version
-      - name: Require the release tag to match this commit
-        env:
-          RELEASE_TAG: ${{ steps.version.outputs.RELEASE_TAG }}
-        run: |
-          refs=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
-          tagged=$(tail -1 <<< "$refs" | cut -f1)
-          test -z "$tagged" || test "$tagged" = "$(git rev-parse HEAD)"
       - name: Install Blood 0.0.26
         run: |
           archive="$RUNNER_TEMP/blood-0.0.26-macos-arm64.tar.gz"
@@ -77,8 +93,8 @@ jobs:
       - name: Build and sign Pressuremon.app
         env:
           RELEASE_BUILD: '1'
-          MARKETING_VERSION: ${{ steps.version.outputs.MARKETING_VERSION }}
-          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
+          MARKETING_VERSION: ${{ needs.validate.outputs.marketing_version }}
+          CURRENT_PROJECT_VERSION: ${{ needs.validate.outputs.build_version }}
           SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
           SIGN_IDENTITY: ${{ steps.signing.outputs.SIGN_IDENTITY }}
@@ -120,9 +136,9 @@ jobs:
           xcrun stapler validate dist/Pressuremon.dmg
       - name: Generate and verify appcast
         env:
-          RELEASE_TAG: ${{ steps.version.outputs.RELEASE_TAG }}
-          MARKETING_VERSION: ${{ steps.version.outputs.MARKETING_VERSION }}
-          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          MARKETING_VERSION: ${{ needs.validate.outputs.marketing_version }}
+          CURRENT_PROJECT_VERSION: ${{ needs.validate.outputs.build_version }}
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
         run: |
@@ -142,28 +158,39 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.RELEASE_TAG }}
-          PRERELEASE: ${{ steps.version.outputs.PRERELEASE }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
-          gh release create "$RELEASE_TAG" --target "$(git rev-parse HEAD)" \
-            --title "Pressuremon $RELEASE_TAG" --generate-notes --prerelease="$PRERELEASE" \
+          refs=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
+          if [ -z "$refs" ]; then
+            git push origin "$COMMIT:refs/tags/$RELEASE_TAG"
+          else
+            test "$(tail -1 <<< "$refs" | cut -f1)" = "$COMMIT"
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag \
+            --title "Pressuremon $RELEASE_TAG" --generate-notes \
             dist/Pressuremon.dmg dist/appcast.xml dist/SHA256SUMS.txt
       - name: Remove signing credentials
         if: always()
         run: scripts/release-signing.sh cleanup
   verify:
-    needs: release
+    needs: [validate, release]
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
       - name: Verify published release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.release.outputs.tag }}
-          MARKETING_VERSION: ${{ needs.release.outputs.marketing_version }}
-          CURRENT_PROJECT_VERSION: ${{ needs.release.outputs.build_version }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          MARKETING_VERSION: ${{ needs.validate.outputs.marketing_version }}
+          CURRENT_PROJECT_VERSION: ${{ needs.validate.outputs.build_version }}
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
+          refs=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
+          test "$(tail -1 <<< "$refs" | cut -f1)" = "$COMMIT"
           releases="https://github.com/${GITHUB_REPOSITORY}/releases"
           gh release download "$RELEASE_TAG" --dir dist \
             --pattern Pressuremon.dmg --pattern appcast.xml --pattern SHA256SUMS.txt

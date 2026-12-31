@@ -21,6 +21,7 @@ struct SettingsView: View {
                     serverSection
                     hostsSection
                     appSection
+                        .layoutPriority(1)
                 }
             }
             .padding(16)
@@ -191,7 +192,7 @@ struct SettingsView: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity)
             .settingsCard()
         }
     }
