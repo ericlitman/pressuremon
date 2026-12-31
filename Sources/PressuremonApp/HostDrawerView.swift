@@ -8,6 +8,8 @@ struct HostDrawerView: View {
     let error: String?
     let isLoading: Bool
     @Binding var processSort: ProcessSort
+    let muteControls: [(metric: NotificationMetric, isMuted: Bool)]
+    let onToggleMute: (NotificationMetric) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -22,11 +24,15 @@ struct HostDrawerView: View {
             CPUHistoryView(sparkline: drilldown?.sparkline ?? Sparkline())
             SensorStrip(sensors: host.sensors)
             ProcessTable(processes: drilldown?.processes ?? [], sort: $processSort)
-            HStack(spacing: 8) {
-                action("Open Netdata", url: host.links.netdata)
-                action("SSH", url: host.links.ssh)
-                if host.operatingSystem == .macOS {
-                    action("Screen Sharing", url: host.links.vnc)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    linkActions
+                    Spacer(minLength: 0)
+                    muteActions
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) { linkActions }
+                    HStack(spacing: 8) { muteActions }
                 }
             }
         }
@@ -69,6 +75,24 @@ struct HostDrawerView: View {
                 }
                 .font(.system(size: 11))
             }
+        }
+    }
+
+    @ViewBuilder private var linkActions: some View {
+        action("Open Netdata", url: host.links.netdata)
+        action("SSH", url: host.links.ssh)
+        if host.operatingSystem == .macOS {
+            action("Screen Sharing", url: host.links.vnc)
+        }
+    }
+
+    private var muteActions: some View {
+        ForEach(muteControls, id: \.metric) { control in
+            Button("\(control.isMuted ? "Unmute" : "Mute") \(control.metric.displayName)") {
+                onToggleMute(control.metric)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
     }
 

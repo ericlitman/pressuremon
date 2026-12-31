@@ -66,7 +66,11 @@ struct PulseStripView: View {
                 VStack(spacing: 0) {
                     ForEach(visibleHosts) { host in
                         VStack(spacing: 0) {
-                            HostPulseRow(host: host, expanded: model.expandedID == host.id) {
+                            HostPulseRow(
+                                host: host,
+                                expanded: model.expandedID == host.id,
+                                mutedMetrics: mutedMetrics(for: host)
+                            ) {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     model.toggleExpanded(host.id)
                                 } completion: {
@@ -81,7 +85,9 @@ struct PulseStripView: View {
                                     drilldown: model.drilldowns[host.id],
                                     error: model.drilldownErrors[host.id],
                                     isLoading: model.loadingIDs.contains(host.id),
-                                    processSort: $processSort
+                                    processSort: $processSort,
+                                    muteControls: muteControls(for: host),
+                                    onToggleMute: { toggleMute($0, for: host) }
                                 )
                             }
                         }
@@ -89,6 +95,37 @@ struct PulseStripView: View {
                     }
                 }
             }
+            .onChange(of: model.expandedID) { scrollToExpandedHost(with: proxy) }
+            .onAppear { scrollToExpandedHost(with: proxy) }
+        }
+    }
+
+    private func scrollToExpandedHost(with proxy: ScrollViewProxy) {
+        guard let hostID = model.expandedID else { return }
+        Task { @MainActor in
+            await Task.yield()
+            withAnimation { proxy.scrollTo(hostID, anchor: .bottom) }
+        }
+    }
+
+    private func mutedMetrics(for host: HostTelemetry) -> Set<NotificationMetric> {
+        Set(NotificationMetric.allCases.filter { model.isMuted(hostID: host.id, metric: $0) })
+    }
+
+    private func muteControls(
+        for host: HostTelemetry
+    ) -> [(metric: NotificationMetric, isMuted: Bool)] {
+        let muted = mutedMetrics(for: host)
+        return NotificationMetric.allCases
+            .filter { $0.isRed(for: host) || muted.contains($0) }
+            .map { ($0, muted.contains($0)) }
+    }
+
+    private func toggleMute(_ metric: NotificationMetric, for host: HostTelemetry) {
+        if model.isMuted(hostID: host.id, metric: metric) {
+            model.unmuteNotification(NotificationKey(hostID: host.id, metric: metric))
+        } else {
+            model.muteNotification(hostID: host.id, metric: metric, hostName: host.displayName)
         }
     }
 
@@ -130,6 +167,7 @@ struct PulseStripView: View {
 private struct HostPulseRow: View {
     let host: HostTelemetry
     let expanded: Bool
+    let mutedMetrics: Set<NotificationMetric>
     let action: () -> Void
     @State private var isHovered = false
 
@@ -153,13 +191,20 @@ private struct HostPulseRow: View {
                 MetricCell(
                     title: "CPU",
                     percent: host.cpu.percent,
-                    detail: host.cpu.value.map { String(format: "load %.1f", $0) }
+                    detail: host.cpu.value.map { String(format: "load %.1f", $0) },
+                    isMuted: mutedMetrics.contains(.cpu)
                 )
-                MetricCell(title: "Memory", percent: host.memory.percent, detail: memoryDetail)
                 MetricCell(
-                    title: "Disk /",
+                    title: "Memory",
+                    percent: host.memory.percent,
+                    detail: memoryDetail,
+                    isMuted: mutedMetrics.contains(.memory)
+                )
+                MetricCell(
+                    title: "Disk",
                     percent: host.disk.percentUsed,
-                    detail: host.disk.freeGB.map { String(format: "%.0f GB free", $0) }
+                    detail: host.disk.freeGB.map { String(format: "%.0f GB free", $0) },
+                    isMuted: mutedMetrics.contains(.disk)
                 )
                 Color.clear
                     .frame(width: PanelColumns.alert)
@@ -198,6 +243,7 @@ private struct MetricCell: View {
     let title: String
     let percent: Double?
     let detail: String?
+    let isMuted: Bool
 
     var body: some View {
         let tone = UtilizationTone(percent: percent)
@@ -209,15 +255,28 @@ private struct MetricCell: View {
                     .frame(width: 34, alignment: .leading)
                 MicroBar(fraction: (percent ?? 0) / 100, color: tone.barColor)
             }
-            Text(detail ?? "—")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text(detail ?? "—")
+                    .font(.system(size: 10, design: .monospaced))
+                    .lineLimit(1)
+                if isMuted {
+                    Spacer(minLength: 2)
+                    Image(systemName: "bell.slash")
+                        .font(.system(size: 9))
+                        .fixedSize()
+                        .help("\(title) muted")
+                }
+            }
+            .foregroundStyle(Theme.textSecondary)
         }
         .frame(width: PanelColumns.metric, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue([percentText, detail].compactMap(\.self).joined(separator: ", "))
+        .accessibilityValue(accessibilityValue)
+    }
+
+    private var accessibilityValue: String {
+        [percentText, detail, isMuted ? "muted" : nil].compactMap(\.self).joined(separator: ", ")
     }
 
     private var percentText: String {

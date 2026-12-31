@@ -30,3 +30,4 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </dict></plist>
 PLIST
+codesign --force --sign - "$APP"

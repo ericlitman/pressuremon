@@ -4,6 +4,7 @@ enum Theme {
     static let canvas = Color(hex: 0x131417)
     static let surface = Color(hex: 0x18191D)
     static let hover = Color(hex: 0x1F2128)
+    static let pillHover = Color(hex: 0x2A2D35)
     static let hairline = Color(hex: 0x272A32)
     static let onboardingCanvas = Color(hex: 0x16171A)
 
