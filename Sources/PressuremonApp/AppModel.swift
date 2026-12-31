@@ -1,6 +1,5 @@
 import Foundation
 import PressuremonKit
-import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -20,6 +19,7 @@ final class AppModel: ObservableObject {
     @Published var lastUpdated: Date?
     @Published var hiddenHostIDs: Set<String>
     @Published var onboarding: Bool
+    @Published var showingSettings = false
     @Published var setupState: OnboardingState
     let preferences: PreferencesStore
     let client: NetdataClient
@@ -43,7 +43,7 @@ final class AppModel: ObservableObject {
     var manualProbeTask: Task<Void, Never>?
     var userSelectedCandidate = false
     var tailscaleProbeHosts: Set<String> = []
-    var discoveredCandidateIDs: Set<String> = []
+    var verifiedCandidateIDs: Set<String> = []
     var manualCandidateIDs: Set<String> = []
 
     init(
@@ -76,6 +76,10 @@ final class AppModel: ObservableObject {
         setupState.selectedCandidateID = preferences.selectedParentURL?.absoluteString
     }
 
+    var isShowingSetup: Bool {
+        onboarding || showingSettings
+    }
+
     func refresh() async {
         invalidatePeerCache()
         let refresh = startRefresh()
@@ -88,7 +92,7 @@ final class AppModel: ObservableObject {
         if let refreshTask {
             return refreshTask
         }
-        guard onboarding || preferences.selectedParentURL != nil else {
+        guard isShowingSetup || preferences.selectedParentURL != nil else {
             return Task {}
         }
         isRefreshing = true
@@ -107,7 +111,7 @@ final class AppModel: ObservableObject {
                 stalledRefreshGeneration = nil
             }
         }
-        if onboarding {
+        if isShowingSetup {
             if let runDiscovery {
                 await runDiscovery(generation)
             } else {
@@ -135,26 +139,10 @@ final class AppModel: ObservableObject {
     }
 
     func startMonitoring(_ candidate: DiscoveryCandidate) {
-        let sameServer = preferences.selectedParentURL == candidate.baseURL
-            && !snapshot.hosts.isEmpty
         cancelRefresh()
-        invalidatePeerCache()
         clearManualProbe()
-        preferences.selectedParentURL = candidate.baseURL
-        preferences.onboardingComplete = true
+        applySelectedServer(candidate)
         onboarding = false
-        lastError = nil
-        if sameServer {
-            collapseExpandedIfHidden()
-        } else {
-            cancelAllDrilldowns()
-            snapshot = FleetSnapshot()
-            expandedID = nil
-            drilldowns = [:]
-            drilldownErrors = [:]
-            loadingIDs = []
-            lastUpdated = nil
-        }
         startPolling(after: startRefresh())
     }
 
@@ -175,53 +163,24 @@ final class AppModel: ObservableObject {
         stalledRefreshGeneration = nil
     }
 
-    func closeOnboarding() {
-        clearManualProbe()
-        cancelRefresh()
-        onboarding = false
-        guard preferences.selectedParentURL != nil else { return }
-        if isPopoverOpen || snapshot.hosts.isEmpty {
-            startPolling(after: startRefresh())
-        }
-    }
-
-    func openOnboarding() {
-        stopPolling()
-        cancelRefresh()
-        clearManualProbe()
-        userSelectedCandidate = false
-        manualCandidateIDs = []
-        lastError = nil
-        setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
-        if let saved = preferences.selectedParentURL, !snapshot.hosts.isEmpty {
-            let seed = DiscoveryCandidate(baseURL: saved, snapshot: snapshot)
-            setupState.candidates = [seed]
-            setupState.selectedCandidateID = seed.id
-            setupState.phase = .ready
-        } else {
-            setupState.candidates = []
-            setupState.selectedCandidateID = nil
-            setupState.phase = .discovering
-        }
-        onboarding = true
-        startRefresh()
-    }
-
     func handlePopoverClosed() {
         isPopoverOpen = false
         stopPolling()
-        guard onboarding else { return }
-        if preferences.onboardingComplete {
-            closeOnboarding()
-        } else {
-            cancelRefresh()
-            cancelManualProbeTask()
+        if showingSettings {
+            closeSettings()
+        } else if onboarding {
+            if preferences.onboardingComplete {
+                closeOnboarding()
+            } else {
+                cancelRefresh()
+                cancelManualProbeTask()
+            }
         }
     }
 
     func handlePopoverOpened() {
         isPopoverOpen = true
-        guard onboarding else {
+        guard isShowingSetup else {
             guard preferences.selectedParentURL != nil else { return }
             invalidatePeerCache()
             startPolling(after: startRefresh())
@@ -229,26 +188,6 @@ final class AppModel: ObservableObject {
         }
         if setupState.phase != .manual, !isRefreshing, !setupState.discoveryFinished {
             startRefresh()
-        }
-    }
-
-    private static func isLaunchAtLoginEnabled() -> Bool {
-        SMAppService.mainApp.status == .enabled
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            let service = SMAppService.mainApp
-            if enabled {
-                try service.register()
-            } else {
-                try service.unregister()
-            }
-            setupState.launchAtLogin = service.status == .enabled
-            lastError = nil
-        } catch {
-            lastError = error.localizedDescription
-            setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
         }
     }
 }

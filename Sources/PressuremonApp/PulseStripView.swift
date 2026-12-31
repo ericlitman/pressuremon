@@ -36,7 +36,7 @@ struct PulseStripView: View {
             }
             .disabled(model.isRefreshing)
             .accessibilityLabel("Refresh")
-            Button { model.openOnboarding() } label: { Image(systemName: "gearshape") }
+            Button { model.openSettings() } label: { Image(systemName: "gearshape") }
                 .accessibilityLabel("Settings")
         }
         .buttonStyle(.borderless)

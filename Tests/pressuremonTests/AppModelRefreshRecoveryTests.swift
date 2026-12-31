@@ -100,11 +100,11 @@ final class AppModelRefreshRecoveryTests {
         try await drilldowns.next().resume(returning: HostDrilldown())
         try await eventually { model.loadingIDs.isEmpty }
 
-        model.openOnboarding()
+        model.openSettings()
         model.setHostIncluded(DiscoveredHost(id: "studio", nodeName: "studio"), false)
         #expect(model.expandedID == nil)
 
-        model.closeOnboarding()
+        model.closeSettings()
         model.handlePopoverOpened()
         try await fleet.next().resume(returning: snapshot(at: 1))
         try await eventually { !model.isRefreshing }

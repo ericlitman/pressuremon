@@ -26,17 +26,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let controller = NSHostingController(rootView: RootView(model: model))
         controller.sizingOptions = []
         popover.contentViewController = controller
+        popover.contentSize = Self.clampedSize(
+            Self.popoverSize(onboarding: model.onboarding, phase: model.setupState.phase)
+        )
         sizeObserver = model.$onboarding
             .combineLatest(model.$setupState.map(\.phase))
-            .map { onboarding, phase in
-                onboarding ? Self.onboardingSize(for: phase) : NSSize(width: 580, height: 588)
-            }
+            .map(Self.popoverSize)
             .removeDuplicates()
+            .receive(on: DispatchQueue.main)
             .sink { [popover] size in
-                let available = NSScreen.main?.visibleFrame.height ?? size.height
-                popover?.contentSize = NSSize(
-                    width: size.width, height: min(size.height, available)
-                )
+                popover?.contentSize = Self.clampedSize(size)
             }
         NotificationCenter.default.addObserver(
             self,
@@ -60,6 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_: Notification) {
         removeGlobalClickMonitor()
         model.handlePopoverClosed()
+    }
+
+    private static func popoverSize(onboarding: Bool, phase: OnboardingState.Phase) -> NSSize {
+        onboarding ? onboardingSize(for: phase) : NSSize(width: 580, height: 588)
+    }
+
+    private static func clampedSize(_ size: NSSize) -> NSSize {
+        let available = NSScreen.main?.visibleFrame.height ?? size.height
+        return NSSize(width: size.width, height: min(size.height, available))
     }
 
     private static func onboardingSize(for phase: OnboardingState.Phase) -> NSSize {
@@ -128,6 +136,8 @@ struct RootView: View {
         Group {
             if model.onboarding {
                 OnboardingView(model: model)
+            } else if model.showingSettings {
+                SettingsView(model: model)
             } else {
                 PulseStripView(model: model)
             }

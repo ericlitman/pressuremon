@@ -217,9 +217,15 @@ private struct FleetReadyView: View {
     }
 }
 
-private struct HostSelectionRow: View {
+struct HostSelectionRow: View {
     let host: DiscoveredHost
     let isIncluded: Bool
+    var silhouetteSize = CGSize(width: 40, height: 32)
+    var leadingPadding: CGFloat = 10
+    var dividerLeadingInset: CGFloat = 60
+    var detailFontSize: CGFloat = 12
+    var showBottomDivider = true
+    var useAccentCheckmark = false
     let action: () -> Void
     @State private var isHovered = false
 
@@ -227,27 +233,30 @@ private struct HostSelectionRow: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Group {
-                    HardwareSilhouetteView(host: host, size: CGSize(width: 40, height: 32))
+                    HardwareSilhouetteView(host: host, size: silhouetteSize)
                         .saturation(isIncluded ? 1 : 0.3)
                     Text(host.nodeName).fontWeight(.medium).lineLimit(1)
                 }
                 .opacity(isIncluded ? 1 : 0.42)
                 Spacer()
                 Text(HardwareIdentity(host).displayName)
-                    .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .font(.system(size: detailFontSize)).foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                 Image(systemName: isIncluded ? "checkmark.circle.fill" : "circle")
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(
-                        isIncluded ? Theme.textPrimary : Theme.textMuted, .white.opacity(0.17)
+                        isIncluded ? Theme.textPrimary : Theme.textMuted,
+                        useAccentCheckmark ? Theme.action : .white.opacity(0.17)
                     )
                     .font(.system(size: 15))
             }
-            .padding(.leading, 10).padding(.trailing, 12)
+            .padding(.leading, leadingPadding).padding(.trailing, 12)
             .frame(height: 38)
             .background(isHovered ? Theme.hover : .clear)
             .overlay(alignment: .bottom) {
-                Theme.hairline.frame(height: 1).padding(.leading, 60)
+                if showBottomDivider {
+                    Theme.hairline.frame(height: 1).padding(.leading, dividerLeadingInset)
+                }
             }
             .contentShape(Rectangle())
         }
@@ -257,39 +266,52 @@ private struct HostSelectionRow: View {
     }
 }
 
-private struct ManualConnectView: View {
+struct ManualConnectView: View {
     @ObservedObject var model: AppModel
+    var showBackButton = true
+    var useSettingsStyle = false
     @FocusState private var isAddressFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                Text("Address").foregroundStyle(Theme.textSecondary)
-                TextField("studio2:19999", text: $model.setupState.manualURL)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                    .focused($isAddressFocused)
-                    .onSubmit(submit)
-                Button("Check") { model.probeManualServer() }
-                    .buttonStyle(.bordered)
-                    .disabled(state.manualURL.isEmpty || state.isProbingManual)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .onboardingCard()
+            addressRow
             answer
             Spacer()
             HStack {
-                Button("Back") { model.backFromManual() }.buttonStyle(.bordered)
+                if showBackButton {
+                    Button("Back") { model.backFromManual() }.buttonStyle(.bordered)
+                }
                 Spacer()
                 Button("Connect") { model.connectManualCandidate() }
                     .buttonStyle(.borderedProminent).tint(Theme.action)
                     .disabled(state.manualProbedCandidate == nil)
             }
-            .padding(12)
+            .padding(useSettingsStyle ? 0 : 12)
         }
         .onAppear { isAddressFocused = true }
         .onChange(of: state.manualURL) { model.clearManualProbe() }
+    }
+
+    @ViewBuilder private var addressRow: some View {
+        let row = HStack(spacing: 14) {
+            Text("Address").foregroundStyle(Theme.textSecondary)
+            TextField("studio2:19999", text: $model.setupState.manualURL)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .focused($isAddressFocused)
+                .onSubmit(submit)
+                .onExitCommand { model.backFromManual() }
+            Button("Check") { model.probeManualServer() }
+                .buttonStyle(.bordered)
+                .disabled(state.manualURL.isEmpty || state.isProbingManual)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        if useSettingsStyle {
+            row.settingsCard()
+        } else {
+            row.onboardingCard()
+        }
     }
 
     private var state: OnboardingState {
@@ -297,14 +319,15 @@ private struct ManualConnectView: View {
     }
 
     @ViewBuilder private var answer: some View {
+        let inset: CGFloat = useSettingsStyle ? 4 : 26
         if state.isProbingManual {
-            ProgressView().controlSize(.small).padding(.horizontal, 26)
+            ProgressView().controlSize(.small).padding(.horizontal, inset)
         } else if let error = state.manualError {
             Label(error, systemImage: "exclamationmark.circle")
                 .font(.system(size: 12)).foregroundStyle(Theme.critical)
-                .padding(.horizontal, 26)
+                .padding(.horizontal, inset)
         } else if let candidate = state.manualProbedCandidate {
-            ServerPreviewRow(candidate: candidate)
+            ServerPreviewRow(candidate: candidate, useSettingsStyle: useSettingsStyle)
         }
     }
 
@@ -317,11 +340,12 @@ private struct ManualConnectView: View {
     }
 }
 
-private struct ServerPreviewRow: View {
+struct ServerPreviewRow: View {
     let candidate: DiscoveryCandidate
+    var useSettingsStyle = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        let row = HStack(spacing: 10) {
             if let server = candidate.serverHost {
                 HardwareSilhouetteView(host: server, size: CGSize(width: 40, height: 32))
                 VStack(alignment: .leading, spacing: 1) {
@@ -343,7 +367,11 @@ private struct ServerPreviewRow: View {
         .lineLimit(1)
         .padding(.leading, 10).padding(.trailing, 14)
         .frame(height: 48)
-        .onboardingCard()
+        if useSettingsStyle {
+            row.settingsCard()
+        } else {
+            row.onboardingCard()
+        }
     }
 
     private var hostCount: String {

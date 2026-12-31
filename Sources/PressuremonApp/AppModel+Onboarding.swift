@@ -1,9 +1,102 @@
 import Foundation
 import PressuremonKit
+import ServiceManagement
 
 extension AppModel {
+    static func isLaunchAtLoginEnabled() -> Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            let service = SMAppService.mainApp
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+            setupState.launchAtLogin = service.status == .enabled
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+            setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
+        }
+    }
+
+    func closeOnboarding() {
+        clearManualProbe()
+        cancelRefresh()
+        onboarding = false
+        guard preferences.selectedParentURL != nil else { return }
+        if isPopoverOpen || snapshot.hosts.isEmpty {
+            startPolling(after: startRefresh())
+        }
+    }
+
+    func openSettings() {
+        stopPolling()
+        cancelRefresh()
+        clearManualProbe()
+        userSelectedCandidate = false
+        verifiedCandidateIDs = []
+        manualCandidateIDs = []
+        lastError = nil
+        setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
+        if let saved = preferences.selectedParentURL {
+            let seed = DiscoveryCandidate(baseURL: saved, snapshot: snapshot)
+            setupState.candidates = [seed]
+            setupState.selectedCandidateID = saved.absoluteString
+            setupState.phase = .ready
+        } else {
+            setupState.candidates = []
+            setupState.selectedCandidateID = nil
+            setupState.phase = .discovering
+        }
+        showingSettings = true
+        startRefresh()
+    }
+
+    func closeSettings() {
+        clearManualProbe()
+        cancelRefresh()
+        showingSettings = false
+        guard preferences.selectedParentURL != nil else { return }
+        if isPopoverOpen || snapshot.hosts.isEmpty {
+            startPolling(after: startRefresh())
+        }
+    }
+
+    func selectSettingsServer(_ candidate: DiscoveryCandidate) {
+        applySelectedServer(candidate)
+        selectCandidate(candidate.id)
+    }
+
+    func applySelectedServer(_ candidate: DiscoveryCandidate) {
+        let sameServer = preferences.selectedParentURL == candidate.baseURL
+            && !snapshot.hosts.isEmpty
+        invalidatePeerCache()
+        preferences.selectedParentURL = candidate.baseURL
+        preferences.onboardingComplete = true
+        lastError = nil
+        if sameServer {
+            collapseExpandedIfHidden()
+        } else {
+            cancelAllDrilldowns()
+            snapshot = FleetSnapshot()
+            expandedID = nil
+            drilldowns = [:]
+            drilldownErrors = [:]
+            loadingIDs = []
+            lastUpdated = nil
+        }
+    }
+
     var selectedCandidate: DiscoveryCandidate? {
         setupState.candidates.first { $0.id == setupState.selectedCandidateID }
+    }
+
+    func isCandidateReachable(_ candidate: DiscoveryCandidate) -> Bool {
+        verifiedCandidateIDs.contains(candidate.id)
     }
 
     func performDiscovery(generation: Int) async {
@@ -13,7 +106,7 @@ extension AppModel {
         setupState.localProbe = .probing
         setupState.tailscaleProbe = .probing
         setupState.discoveryFinished = false
-        discoveredCandidateIDs = []
+        verifiedCandidateIDs = []
         async let saved: Void = probeSaved(generation: generation)
         async let local: Void = probeLocal(generation: generation)
         async let tailscale: Void = probeTailscale(generation: generation)
@@ -29,9 +122,13 @@ extension AppModel {
     }
 
     private func probeSaved(generation: Int) async {
-        guard let saved = preferences.selectedParentURL,
-              saved != DiscoveryService.localURL else { return }
-        let candidates = await discovery.probe([saved])
+        var urls = Set(manualCandidateIDs.compactMap(URL.init(string:)))
+        if let saved = preferences.selectedParentURL {
+            urls.insert(saved)
+        }
+        urls.remove(DiscoveryService.localURL)
+        guard !urls.isEmpty else { return }
+        let candidates = await discovery.probe(urls)
         guard isCurrent(generation) else { return }
         mergeDiscovered(candidates)
     }
@@ -65,7 +162,7 @@ extension AppModel {
 
     private func mergeDiscovered(_ incoming: [DiscoveryCandidate]) {
         guard !incoming.isEmpty else { return }
-        discoveredCandidateIDs.formUnion(incoming.map(\.id))
+        verifiedCandidateIDs.formUnion(incoming.map(\.id))
         let existing = setupState.candidates.filter { candidate in
             !incoming.contains { $0.id == candidate.id }
         }
@@ -73,7 +170,10 @@ extension AppModel {
     }
 
     private func pruneCandidates() {
-        let retainedIDs = discoveredCandidateIDs.union(manualCandidateIDs)
+        var retainedIDs = verifiedCandidateIDs.union(manualCandidateIDs)
+        if showingSettings, let savedID = preferences.selectedParentURL?.absoluteString {
+            retainedIDs.insert(savedID)
+        }
         guard !retainedIDs.isEmpty || !preferences.onboardingComplete else { return }
         rankCandidates(setupState.candidates.filter { retainedIDs.contains($0.id) })
     }
@@ -90,7 +190,8 @@ extension AppModel {
         }
         if !userSelectedCandidate {
             let saved = setupState.candidates.first { $0.baseURL == preferences.selectedParentURL }
-            setupState.selectedCandidateID = (saved ?? setupState.candidates.first)?.id
+            let fallback = showingSettings ? nil : setupState.candidates.first
+            setupState.selectedCandidateID = (saved ?? fallback)?.id
         }
         if setupState.phase != .manual {
             setupState.phase = setupState.candidates.isEmpty ? .discovering : .ready
@@ -139,8 +240,13 @@ extension AppModel {
         guard let candidate = setupState.manualProbedCandidate else { return }
         setupState.candidates.removeAll { $0.id == candidate.id }
         setupState.candidates.append(candidate)
+        verifiedCandidateIDs.insert(candidate.id)
         manualCandidateIDs.insert(candidate.id)
-        selectCandidate(candidate.id)
+        if showingSettings {
+            selectSettingsServer(candidate)
+        } else {
+            selectCandidate(candidate.id)
+        }
         setupState.manualURL = ""
         backFromManual()
     }
