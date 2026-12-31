@@ -38,6 +38,7 @@ extension AppModel {
         cancelRefresh()
         clearManualProbe()
         userSelectedCandidate = false
+        verifiedCandidateIDs = []
         manualCandidateIDs = []
         lastError = nil
         setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
@@ -75,6 +76,7 @@ extension AppModel {
             && !snapshot.hosts.isEmpty
         invalidatePeerCache()
         preferences.selectedParentURL = candidate.baseURL
+        preferences.onboardingComplete = true
         lastError = nil
         if sameServer {
             collapseExpandedIfHidden()
@@ -93,6 +95,10 @@ extension AppModel {
         setupState.candidates.first { $0.id == setupState.selectedCandidateID }
     }
 
+    func isCandidateReachable(_ candidate: DiscoveryCandidate) -> Bool {
+        verifiedCandidateIDs.contains(candidate.id)
+    }
+
     func performDiscovery(generation: Int) async {
         if setupState.candidates.isEmpty {
             setupState.phase = .discovering
@@ -100,7 +106,7 @@ extension AppModel {
         setupState.localProbe = .probing
         setupState.tailscaleProbe = .probing
         setupState.discoveryFinished = false
-        discoveredCandidateIDs = []
+        verifiedCandidateIDs = []
         async let saved: Void = probeSaved(generation: generation)
         async let local: Void = probeLocal(generation: generation)
         async let tailscale: Void = probeTailscale(generation: generation)
@@ -116,9 +122,13 @@ extension AppModel {
     }
 
     private func probeSaved(generation: Int) async {
-        guard let saved = preferences.selectedParentURL,
-              saved != DiscoveryService.localURL else { return }
-        let candidates = await discovery.probe([saved])
+        var urls = Set(manualCandidateIDs.compactMap(URL.init(string:)))
+        if let saved = preferences.selectedParentURL {
+            urls.insert(saved)
+        }
+        urls.remove(DiscoveryService.localURL)
+        guard !urls.isEmpty else { return }
+        let candidates = await discovery.probe(urls)
         guard isCurrent(generation) else { return }
         mergeDiscovered(candidates)
     }
@@ -152,7 +162,7 @@ extension AppModel {
 
     private func mergeDiscovered(_ incoming: [DiscoveryCandidate]) {
         guard !incoming.isEmpty else { return }
-        discoveredCandidateIDs.formUnion(incoming.map(\.id))
+        verifiedCandidateIDs.formUnion(incoming.map(\.id))
         let existing = setupState.candidates.filter { candidate in
             !incoming.contains { $0.id == candidate.id }
         }
@@ -160,7 +170,7 @@ extension AppModel {
     }
 
     private func pruneCandidates() {
-        var retainedIDs = discoveredCandidateIDs.union(manualCandidateIDs)
+        var retainedIDs = verifiedCandidateIDs.union(manualCandidateIDs)
         if showingSettings, let savedID = preferences.selectedParentURL?.absoluteString {
             retainedIDs.insert(savedID)
         }
@@ -180,7 +190,8 @@ extension AppModel {
         }
         if !userSelectedCandidate {
             let saved = setupState.candidates.first { $0.baseURL == preferences.selectedParentURL }
-            setupState.selectedCandidateID = (saved ?? setupState.candidates.first)?.id
+            let fallback = showingSettings ? nil : setupState.candidates.first
+            setupState.selectedCandidateID = (saved ?? fallback)?.id
         }
         if setupState.phase != .manual {
             setupState.phase = setupState.candidates.isEmpty ? .discovering : .ready
@@ -229,6 +240,7 @@ extension AppModel {
         guard let candidate = setupState.manualProbedCandidate else { return }
         setupState.candidates.removeAll { $0.id == candidate.id }
         setupState.candidates.append(candidate)
+        verifiedCandidateIDs.insert(candidate.id)
         manualCandidateIDs.insert(candidate.id)
         if showingSettings {
             selectSettingsServer(candidate)

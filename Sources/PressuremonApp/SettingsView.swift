@@ -89,7 +89,8 @@ struct SettingsView: View {
 
     private func serverStatusCapsule(for candidate: DiscoveryCandidate) -> some View {
         let count = candidate.discoveredHosts.count
-        let text: String = if count > 0 {
+        let isReachable = model.isCandidateReachable(candidate) && count > 0
+        let text: String = if isReachable {
             count == 1 ? "1 host" : "\(count) hosts"
         } else if isChecking {
             "Checking…"
@@ -97,7 +98,7 @@ struct SettingsView: View {
             "Unreachable"
         }
         return HStack(spacing: 5) {
-            Circle().fill(count > 0 ? Theme.success : Theme.textMuted).frame(width: 6, height: 6)
+            Circle().fill(isReachable ? Theme.success : Theme.textMuted).frame(width: 6, height: 6)
             Text(text)
         }
         .font(.system(size: 10.5)).foregroundStyle(Theme.textSecondary)
@@ -130,6 +131,8 @@ struct SettingsView: View {
                 .labelsHidden()
                 Divider()
             }
+            Button("Scan Again") { Task { await model.refresh() } }
+                .disabled(isChecking)
             Button("Connect Manually…") {
                 model.setupState.phase = .manual
             }

@@ -43,7 +43,7 @@ final class AppModel: ObservableObject {
     var manualProbeTask: Task<Void, Never>?
     var userSelectedCandidate = false
     var tailscaleProbeHosts: Set<String> = []
-    var discoveredCandidateIDs: Set<String> = []
+    var verifiedCandidateIDs: Set<String> = []
     var manualCandidateIDs: Set<String> = []
 
     init(
@@ -142,7 +142,6 @@ final class AppModel: ObservableObject {
         cancelRefresh()
         clearManualProbe()
         applySelectedServer(candidate)
-        preferences.onboardingComplete = true
         onboarding = false
         startPolling(after: startRefresh())
     }
