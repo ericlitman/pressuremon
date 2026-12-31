@@ -13,10 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(
-            systemSymbolName: "waveform.path.ecg",
-            accessibilityDescription: "Pressuremon"
-        )
+        statusItem.button?.image = Self.statusBarIcon()
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePopover)
         popover = NSPopover()
@@ -74,6 +71,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_: Notification) {
         removeGlobalClickMonitor()
         model.handlePopoverClosed()
+    }
+
+    static func statusBarIcon() -> NSImage {
+        let size = NSSize(width: 16, height: 16)
+        let names = ["pressure_mon_menubar_16", "pressure_mon_menubar_16@2x"]
+        guard let bundle = resourceBundle() else {
+            preconditionFailure("Missing Pressuremon menu bar icon resources")
+        }
+        let image = NSImage(size: size)
+        for name in names {
+            guard let url = bundle.url(forResource: name, withExtension: "png"),
+                  let data = try? Data(contentsOf: url),
+                  let rep = NSBitmapImageRep(data: data)
+            else {
+                preconditionFailure("Missing Pressuremon menu bar icon resources")
+            }
+            rep.size = size
+            image.addRepresentation(rep)
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = "Pressuremon"
+        return image
+    }
+
+    private static func resourceBundle() -> Bundle? {
+        let codeBundle = Bundle(for: AppDelegate.self)
+        let directories = [
+            Bundle.main.resourceURL,
+            Bundle.main.bundleURL,
+            codeBundle.resourceURL,
+            codeBundle.bundleURL.deletingLastPathComponent(),
+        ]
+        for case let directory? in directories {
+            let bundleURL = directory.appendingPathComponent("pressuremon_PressuremonApp.bundle")
+            if let bundle = Bundle(url: bundleURL) {
+                return bundle
+            }
+        }
+        return nil
     }
 
     private static func popoverSize(onboarding: Bool, phase: OnboardingState.Phase) -> NSSize {

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Pressure Mon app icon</title>
+  <desc id="desc">A clean pressure gauge with a healthy green zone and Jamaican green, yellow, and red status accents.</desc>
+
+  <rect width="1024" height="1024" rx="220" fill="#101411"/>
+
+  <!-- Shared gauge geometry. The dial runs from 0% at left to 100% at right. -->
+  <path d="M162 650 A350 350 0 0 1 862 650"
+        fill="none" stroke="#FFF3D6" stroke-width="96" stroke-linecap="butt"/>
+  <path d="M162 650 A350 350 0 0 1 512 300"
+        fill="none" stroke="#168A43" stroke-width="62" stroke-linecap="butt"/>
+  <path d="M512 300 A350 350 0 0 1 759.487 402.513"
+        fill="none" stroke="#F4C542" stroke-width="62" stroke-linecap="butt"/>
+  <path d="M759.487 402.513 A350 350 0 0 1 862 650"
+        fill="none" stroke="#E64B3C" stroke-width="62" stroke-linecap="butt"/>
+
+  <!-- Healthy default reading at 40%. -->
+  <path d="M512 650 L437.9 426.0"
+        fill="none" stroke="#FFF3D6" stroke-width="34" stroke-linecap="round"/>
+  <path d="M512 650 L437.9 426.0 L417.5 335.7 Z"
+        fill="#FFF3D6"/>
+  <circle cx="512" cy="650" r="62" fill="#FFF3D6"/>
+  <circle cx="512" cy="650" r="22" fill="#168A43"/>
+</svg>

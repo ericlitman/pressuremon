@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img" aria-labelledby="title desc">
+  <title id="title">Pressure Mon 16 pixel menu bar icon</title>
+  <desc id="desc">A simplified pressure gauge with one green healthy zone and Jamaican color accents.</desc>
+
+  <!-- 16 px native geometry. The green zone ends at the 50% mark. -->
+  <path d="M2 11 A6 6 0 0 1 14 11"
+        fill="none" stroke="#FFF3D6" stroke-width="2.8" stroke-linecap="butt"/>
+  <path d="M2 11 A6 6 0 0 1 8 5"
+        fill="none" stroke="#168A43" stroke-width="2.0" stroke-linecap="butt"/>
+  <path d="M8 5 A6 6 0 0 1 12.243 6.757"
+        fill="none" stroke="#F4C542" stroke-width="2.0" stroke-linecap="butt"/>
+  <path d="M12.243 6.757 A6 6 0 0 1 14 11"
+        fill="none" stroke="#E64B3C" stroke-width="2.0" stroke-linecap="butt"/>
+
+  <!-- 40% healthy reading. -->
+  <path d="M8 11 L6.76 7.29"
+        fill="none" stroke="#FFF3D6" stroke-width="1.25" stroke-linecap="round"/>
+  <circle cx="8" cy="11" r="1.65" fill="#FFF3D6"/>
+  <circle cx="8" cy="11" r="0.65" fill="#168A43"/>
+</svg>
