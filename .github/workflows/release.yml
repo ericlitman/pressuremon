@@ -1,0 +1,176 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      prerelease:
+        description: Publish as a prerelease, which the update feed does not serve
+        type: boolean
+        default: false
+permissions:
+  contents: write
+env:
+  MASTRA_TELEMETRY_DISABLED: '1'
+jobs:
+  release:
+    runs-on: xcode-27
+    outputs:
+      tag: ${{ steps.version.outputs.RELEASE_TAG }}
+      marketing_version: ${{ steps.version.outputs.MARKETING_VERSION }}
+      build_version: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Require Swift 6.4
+        run: |
+          swift --version
+          version=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9.]*\).*/\1/p')
+          printf '6.4\n%s\n' "$version" | sort -V -C
+      - name: Require release configuration
+        env:
+          MAC_DEVELOPER_ID_P12_BASE64: ${{ secrets.MAC_DEVELOPER_ID_P12_BASE64 }}
+          MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          : "${MAC_DEVELOPER_ID_P12_BASE64:?}" "${MAC_DEVELOPER_ID_P12_PASSWORD:?}"
+          : "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" "${ASC_PRIVATE_KEY:?}"
+          : "${SPARKLE_PRIVATE_ED_KEY:?}" "${APPLE_TEAM_ID:?}" "${SPARKLE_PUBLIC_ED_KEY:?}"
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: scripts/release-signing.sh version
+      - name: Require the release tag to match this commit
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.RELEASE_TAG }}
+        run: |
+          refs=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
+          tagged=$(tail -1 <<< "$refs" | cut -f1)
+          test -z "$tagged" || test "$tagged" = "$(git rev-parse HEAD)"
+      - name: Install Blood 0.0.26
+        run: |
+          archive="$RUNNER_TEMP/blood-0.0.26-macos-arm64.tar.gz"
+          curl -fsSL -o "$archive" \
+            https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz
+          echo "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028  $archive" |
+            shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "BLOOD=$RUNNER_TEMP/blood/blood" >> "$GITHUB_ENV"
+      - name: Install Developer ID certificate
+        id: signing
+        env:
+          MAC_DEVELOPER_ID_P12_BASE64: ${{ secrets.MAC_DEVELOPER_ID_P12_BASE64 }}
+          MAC_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: scripts/release-signing.sh setup-keychain
+      - name: Build and sign Pressuremon.app
+        env:
+          RELEASE_BUILD: '1'
+          MARKETING_VERSION: ${{ steps.version.outputs.MARKETING_VERSION }}
+          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
+          SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.SIGN_IDENTITY }}
+        run: ./scripts/package-app.sh
+      - name: Notarize Pressuremon.app and Pressuremon.dmg
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.SIGN_IDENTITY }}
+        run: |
+          key="$RUNNER_TEMP/pressuremon-signing/AuthKey.p8"
+          (umask 077 && printf '%s\n' "$ASC_PRIVATE_KEY" > "$key")
+          notarize() {
+            local artifact="$1" result="$RUNNER_TEMP/notary.json"
+            set -- --key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"
+            if ! xcrun notarytool submit "$artifact" "$@" --wait --output-format json > "$result" ||
+              [ "$(jq -r .status "$result")" != Accepted ]; then
+              cat "$result"
+              xcrun notarytool log "$(jq -er .id "$result")" "$@"
+              exit 1
+            fi
+          }
+
+          app=.build/Pressuremon.app
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Pressuremon.zip"
+          notarize "$RUNNER_TEMP/Pressuremon.zip"
+          xcrun stapler staple "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+          stage="$RUNNER_TEMP/dmg"
+          mkdir "$stage" dist
+          ditto "$app" "$stage/Pressuremon.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Pressuremon -srcfolder "$stage" -format UDZO dist/Pressuremon.dmg
+          codesign --sign "$SIGN_IDENTITY" --timestamp dist/Pressuremon.dmg
+          notarize dist/Pressuremon.dmg
+          xcrun stapler staple dist/Pressuremon.dmg
+          xcrun stapler validate dist/Pressuremon.dmg
+      - name: Generate and verify appcast
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.RELEASE_TAG }}
+          MARKETING_VERSION: ${{ steps.version.outputs.MARKETING_VERSION }}
+          CURRENT_PROJECT_VERSION: ${{ steps.version.outputs.CURRENT_PROJECT_VERSION }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          releases="https://github.com/${GITHUB_REPOSITORY}/releases"
+          printf '%s\n' "$SPARKLE_PRIVATE_ED_KEY" |
+            .build/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file - \
+              --download-url-prefix "$releases/download/$RELEASE_TAG/" \
+              --link "$releases/tag/$RELEASE_TAG" -o dist/appcast.xml dist
+          scripts/release-signing.sh verify-appcast \
+            --appcast dist/appcast.xml --archive dist/Pressuremon.dmg \
+            --url "$releases/download/$RELEASE_TAG/Pressuremon.dmg" \
+            --release-url "$releases/tag/$RELEASE_TAG" \
+            --version "$CURRENT_PROJECT_VERSION" --short-version "$MARKETING_VERSION" \
+            --public-key "$SPARKLE_PUBLIC_ED_KEY"
+          cd dist
+          shasum -a 256 Pressuremon.dmg appcast.xml > SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.RELEASE_TAG }}
+          PRERELEASE: ${{ steps.version.outputs.PRERELEASE }}
+        run: |
+          gh release create "$RELEASE_TAG" --target "$(git rev-parse HEAD)" \
+            --title "Pressuremon $RELEASE_TAG" --generate-notes --prerelease="$PRERELEASE" \
+            dist/Pressuremon.dmg dist/appcast.xml dist/SHA256SUMS.txt
+      - name: Remove signing credentials
+        if: always()
+        run: scripts/release-signing.sh cleanup
+  verify:
+    needs: release
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Verify published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          MARKETING_VERSION: ${{ needs.release.outputs.marketing_version }}
+          CURRENT_PROJECT_VERSION: ${{ needs.release.outputs.build_version }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          releases="https://github.com/${GITHUB_REPOSITORY}/releases"
+          gh release download "$RELEASE_TAG" --dir dist \
+            --pattern Pressuremon.dmg --pattern appcast.xml --pattern SHA256SUMS.txt
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+          scripts/release-signing.sh verify-appcast \
+            --appcast dist/appcast.xml --archive dist/Pressuremon.dmg \
+            --url "$releases/download/$RELEASE_TAG/Pressuremon.dmg" \
+            --release-url "$releases/tag/$RELEASE_TAG" \
+            --version "$CURRENT_PROJECT_VERSION" --short-version "$MARKETING_VERSION" \
+            --public-key "$SPARKLE_PUBLIC_ED_KEY"

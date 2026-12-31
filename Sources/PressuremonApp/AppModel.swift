@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
     let runDiscovery: (@MainActor (Int) async -> Void)?
     let pollInterval: Duration
     let notificationClient: any NotificationClient
+    let updater: UpdaterController?
     var notificationEnableTask: Task<Void, Never>?
     var redStateTracker: RedStateTracker
     var pendingExpandHostID: String?
@@ -61,7 +62,8 @@ final class AppModel: ObservableObject {
         tailscalePeers: FetchPeers? = nil,
         runDiscovery: (@MainActor (Int) async -> Void)? = nil,
         pollInterval: Duration = .seconds(5),
-        notificationClient: (any NotificationClient)? = nil
+        notificationClient: (any NotificationClient)? = nil,
+        updater: UpdaterController? = nil
     ) {
         let client = NetdataClient()
         let discovery = DiscoveryService()
@@ -83,6 +85,7 @@ final class AppModel: ObservableObject {
             UserNotificationClient.isBundledApp
                 ? UserNotificationClient() : NoopNotificationClient()
         )
+        self.updater = updater
         notificationsEnabled = preferences.notificationsEnabled
         mutedNotifications = preferences.mutedNotifications
         redStateTracker = RedStateTracker(persistedConditions: preferences.redNotificationState)

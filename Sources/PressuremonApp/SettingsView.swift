@@ -213,6 +213,9 @@ struct SettingsView: View {
                 .padding(.horizontal, 12).frame(minHeight: 38)
                 Theme.hairline.frame(height: 1)
                 NotificationSettingsView(model: model)
+                if let updater = model.updater {
+                    UpdateSettingsView(updater: updater)
+                }
             }
             .settingsCard()
         }
