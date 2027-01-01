@@ -24,8 +24,7 @@ final class T3ServerPoll {
     }
 
     var failure: T3Error? {
-        failures[.threads(server.environmentID)] ?? failures[.workflows]
-            ?? failures[.links] ?? failures.values.first
+        failures[.threads(server.environmentID)] ?? failures[.workflows] ?? failures[.links]
     }
 
     var reading: T3ServerReading {

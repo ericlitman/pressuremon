@@ -247,6 +247,8 @@ private struct HostPulseRow: View {
                             .monospacedDigit())
                         .foregroundStyle(active ? Theme.textPrimary : Theme.textMuted)
                         .frame(width: PanelColumns.sessions, alignment: .leading)
+                        .accessibilityLabel("T3 sessions")
+                        .accessibilityValue(count.map(String.init) ?? "Unknown")
                 }
                 Color.clear
                     .frame(width: PanelColumns.alert)
