@@ -3,19 +3,26 @@ import PressuremonKit
 @preconcurrency import Sparkle
 
 @MainActor
-final class UpdaterController: NSObject, ObservableObject, SPUStandardUserDriverDelegate {
+final class UpdaterController: NSObject, ObservableObject, SPUStandardUserDriverDelegate,
+    SPUUpdaterDelegate
+{
     @Published private(set) var canCheckForUpdates = false
     @Published var automaticallyChecksForUpdates = false {
         didSet {
             let updater = controller.updater
             if updater.automaticallyChecksForUpdates != automaticallyChecksForUpdates {
                 updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
+                if automaticallyChecksForUpdates {
+                    updater.automaticallyDownloadsUpdates = true
+                }
             }
         }
     }
 
     let installedVersion: String
     private let onWillPresentUI: @MainActor () -> Void
+    private weak var popover: NSPopover?
+    private var pendingInstallation: (() -> Void)?
     private var controller: SPUStandardUpdaterController!
     private var observations: [NSKeyValueObservation] = []
 
@@ -32,13 +39,31 @@ final class UpdaterController: NSObject, ObservableObject, SPUStandardUserDriver
         self.onWillPresentUI = onWillPresentUI
         super.init()
         controller = SPUStandardUpdaterController(
-            startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self
+            startingUpdater: false, updaterDelegate: self, userDriverDelegate: self
         )
         observeUpdater()
     }
 
-    func start() {
+    func start(popover: NSPopover) {
+        self.popover = popover
         controller.startUpdater()
+    }
+
+    func updater(
+        _: SPUUpdater, willInstallUpdateOnQuit _: SUAppcastItem,
+        immediateInstallationBlock install: @escaping () -> Void
+    ) -> Bool {
+        pendingInstallation = install
+        installPendingUpdateIfReady()
+        return true
+    }
+
+    func installPendingUpdateIfReady() {
+        guard let pendingInstallation, popover?.isShown != true else { return }
+        self.pendingInstallation = nil
+        if automaticallyChecksForUpdates {
+            pendingInstallation()
+        }
     }
 
     func checkForUpdates() {
