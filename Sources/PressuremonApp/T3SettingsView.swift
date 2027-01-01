@@ -91,6 +91,7 @@ struct T3SettingsView: View {
             TextField(
                 "T3 address", text: $t3Sessions.remoteAddress,
                 prompt: Text(verbatim: "https://host.ts.net:9449")
+                    .foregroundStyle(Theme.textMuted)
             )
             .textFieldStyle(.plain)
             .autocorrectionDisabled()
