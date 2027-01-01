@@ -53,8 +53,9 @@ extension AppModel {
             setupState.selectedCandidateID = nil
             setupState.phase = .discovering
         }
+        onboarding = false
         showingSettings = true
-        Task { await refreshNotificationAuthorization() }
+        refreshNotificationAuthorization()
         startRefresh()
     }
 
@@ -63,6 +64,15 @@ extension AppModel {
         clearManualProbe()
         cancelRefresh()
         showingSettings = false
+        if !preferences.onboardingComplete {
+            onboarding = true
+            setupState.selectedCandidateID = setupState.candidates.first?.id
+            setupState.phase = setupState.candidates.isEmpty ? .discovering : .ready
+            if isPopoverOpen {
+                startRefresh()
+            }
+            return
+        }
         guard preferences.selectedParentURL != nil else { return }
         if isPopoverOpen || snapshot.hosts.isEmpty {
             startPolling(after: startRefresh())
@@ -72,6 +82,7 @@ extension AppModel {
     func selectSettingsServer(_ candidate: DiscoveryCandidate) {
         applySelectedServer(candidate)
         selectCandidate(candidate.id)
+        refreshNotificationAuthorization(requestIfNeeded: true)
     }
 
     func applySelectedServer(_ candidate: DiscoveryCandidate) {

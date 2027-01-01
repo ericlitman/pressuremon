@@ -38,6 +38,7 @@ final class AppModel: ObservableObject {
     let notificationClient: any NotificationClient
     let updater: UpdaterController?
     var notificationEnableTask: Task<Void, Never>?
+    var notificationRequestPending = false
     var redStateTracker: RedStateTracker
     var pendingExpandHostID: String?
     var isPopoverOpen = false
@@ -143,8 +144,7 @@ final class AppModel: ObservableObject {
         }
         guard let parent = preferences.selectedParentURL else { return }
         if notificationsEnabled {
-            await refreshNotificationAuthorization()
-            guard isCurrent(generation) else { return }
+            refreshNotificationAuthorization()
         }
         do {
             let peers = await currentPeers()
@@ -172,6 +172,7 @@ final class AppModel: ObservableObject {
         clearManualProbe()
         applySelectedServer(candidate)
         onboarding = false
+        refreshNotificationAuthorization(requestIfNeeded: true)
         startPolling(after: startRefresh())
     }
 
@@ -217,7 +218,7 @@ final class AppModel: ObservableObject {
     func handlePopoverOpened() {
         isPopoverOpen = true
         setTimer()
-        Task { await refreshNotificationAuthorization() }
+        refreshNotificationAuthorization(requestIfNeeded: !isShowingSetup)
         guard isShowingSetup else {
             guard preferences.selectedParentURL != nil else { return }
             invalidatePeerCache()
