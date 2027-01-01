@@ -59,11 +59,10 @@ final class UpdaterController: NSObject, ObservableObject, SPUStandardUserDriver
     }
 
     func installPendingUpdateIfReady() {
-        guard let pendingInstallation, popover?.isShown != true else { return }
+        guard let pendingInstallation, automaticallyChecksForUpdates, popover?.isShown != true
+        else { return }
         self.pendingInstallation = nil
-        if automaticallyChecksForUpdates {
-            pendingInstallation()
-        }
+        pendingInstallation()
     }
 
     func checkForUpdates() {
