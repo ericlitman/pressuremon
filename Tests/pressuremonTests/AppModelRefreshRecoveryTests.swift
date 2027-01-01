@@ -39,7 +39,8 @@ final class AppModelRefreshRecoveryTests {
             fetchDrilldown: { [drilldowns] _, _ in try await drilldowns.request() },
             tailscalePeers: peerFetch,
             runDiscovery: { _ in },
-            pollInterval: pollInterval
+            pollInterval: pollInterval,
+            loginService: TestLoginService()
         )
         model.snapshot = snapshot(at: 0)
         model.lastUpdated = model.snapshot.collectedAt

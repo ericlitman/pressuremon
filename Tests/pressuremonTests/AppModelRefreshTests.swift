@@ -33,7 +33,8 @@ final class AppModelRefreshTests {
             runDiscovery: { [weak self] _ in
                 self?.discoveryCount += 1
             },
-            pollInterval: pollInterval
+            pollInterval: pollInterval,
+            loginService: TestLoginService()
         )
         model.snapshot = snapshot(at: 0)
         model.lastUpdated = model.snapshot.collectedAt

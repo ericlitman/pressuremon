@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import PressuremonKit
+import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -13,9 +14,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     override init() {
         super.init()
-        model = AppModel(updater: UpdaterController.make { [weak self] in
-            self?.closePopoverIfShown()
-        })
+        model = AppModel(
+            loginService: SMAppService.mainApp,
+            updater: UpdaterController.make { [weak self] in
+                self?.closePopoverIfShown()
+            }
+        )
     }
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -60,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.openHostFromNotification(hostID)
         }
         model.setTimer()
-        model.updater?.start()
+        model.updater?.start(popover: popover)
         model.refreshNotificationAuthorization()
         Task { await model.refresh() }
     }
@@ -77,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_: Notification) {
         removeGlobalClickMonitor()
         model.handlePopoverClosed()
+        model.updater?.installPendingUpdateIfReady()
     }
 
     static func statusBarIcon() -> NSImage {

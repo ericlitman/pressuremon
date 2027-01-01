@@ -68,6 +68,7 @@ if release or feed or key:
     info["SUFeedURL"] = feed
     info["SUPublicEDKey"] = key
     info["SUEnableAutomaticChecks"] = True
+    info["SUAutomaticallyUpdate"] = True
 
 with output.open("wb") as file:
     plistlib.dump(info, file)
