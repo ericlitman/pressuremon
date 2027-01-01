@@ -61,10 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         model.setTimer()
         model.updater?.start()
-        Task {
-            await model.refreshNotificationAuthorization()
-            await model.refresh()
-        }
+        model.refreshNotificationAuthorization()
+        Task { await model.refresh() }
     }
 
     func applicationWillTerminate(_: Notification) {
@@ -145,6 +143,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    func openSettings() {
+        if !model.showingSettings {
+            model.openSettings()
+        }
+        if !popover.isShown {
+            showPopover()
+        }
+    }
+
     private func showPopover() {
         guard let button = statusItem.button else { return }
         NSApp.activate(ignoringOtherApps: true)
@@ -164,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func handleBecomeActive() {
-        Task { await model.refreshNotificationAuthorization() }
+        model.refreshNotificationAuthorization()
     }
 
     @objc private func handleResignActive() {
@@ -201,6 +208,13 @@ struct PressuremonApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene {
         Settings { EmptyView() }
+            .restorationBehavior(.disabled)
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.openSettings() }
+                        .keyboardShortcut(",")
+                }
+            }
     }
 }
 
