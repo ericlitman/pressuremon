@@ -97,7 +97,10 @@ final class AppModel: ObservableObject {
         hiddenHostIDs = preferences.hiddenHostIDs
         let needsSetup = !preferences.onboardingComplete
         onboarding = needsSetup
-        setupState = OnboardingState(launchAtLogin: needsSetup || loginService.status == .enabled)
+        setupState = OnboardingState(
+            launchAtLogin: needsSetup
+                ? preferences.launchAtLoginAfterSetup : loginService.status == .enabled
+        )
         setupState.selectedCandidateID = preferences.selectedParentURL?.absoluteString
     }
 

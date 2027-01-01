@@ -72,6 +72,20 @@ final class AppModelSetupTests {
         #expect(login.changes.isEmpty)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func restartDuringSetupPreservesChoice(inSettings: Bool, enabled: Bool) {
+        let interrupted = makeModel()
+        interrupted.setLaunchAtLogin(!enabled)
+        if inSettings {
+            interrupted.openSettings()
+        }
+        interrupted.setLaunchAtLogin(enabled)
+        let model = makeModel()
+        #expect(model.setupState.launchAtLogin == enabled)
+        model.startMonitoring(server)
+        #expect(login.changes == (enabled ? [true] : []))
+    }
+
     @Test(arguments: [false, true])
     func firstSelectionRespectsExistingRegistration(enabled: Bool) {
         login.status = .enabled

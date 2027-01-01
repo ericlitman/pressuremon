@@ -14,6 +14,7 @@ extension SMAppService: LoginService {}
 extension AppModel {
     func setLaunchAtLogin(_ enabled: Bool) {
         guard preferences.onboardingComplete else {
+            preferences.launchAtLoginAfterSetup = enabled
             setupState.launchAtLogin = enabled
             return
         }
