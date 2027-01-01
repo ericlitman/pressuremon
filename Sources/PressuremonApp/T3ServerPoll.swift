@@ -10,8 +10,6 @@ final class T3ServerPoll {
     private var threads: [String: T3EnvironmentReading] = [:]
     private var links: [T3Link]?
     private var workflows: [T3WorkflowRunSummary]?
-    private var pendingOwn: T3EnvironmentReading?
-    private var pendingRuns: [T3WorkflowRunSummary]?
     private var failures: [T3Source: T3Error] = [:]
 
     init(server: T3SavedServer, changed: @escaping () -> Void) {
@@ -59,7 +57,6 @@ final class T3ServerPoll {
     func forgetWorkflows() {
         tasks.removeValue(forKey: .workflows)?.cancel()
         clients[.workflows] = nil
-        pendingRuns = nil
     }
 
     func stop() {
@@ -67,8 +64,6 @@ final class T3ServerPoll {
             task.cancel()
         }
         tasks.removeAll()
-        pendingOwn = nil
-        pendingRuns = nil
     }
 
     private func start(_ source: T3Source) {
@@ -86,15 +81,8 @@ final class T3ServerPoll {
                 failures[source] = error is DecodingError ? .invalidResponse
                     : error as? T3Error ?? .unreachable
                 switch source {
-                case let .threads(id):
-                    threads[id] = nil
-                    if id == server.environmentID {
-                        pendingOwn = nil
-                        workflows = pendingRuns ?? workflows
-                    }
-                case .workflows:
-                    workflows = nil
-                    pendingRuns = nil
+                case let .threads(id): threads[id] = nil
+                case .workflows: workflows = nil
                 case .links: break
                 }
             }
@@ -105,23 +93,12 @@ final class T3ServerPoll {
 
     private func apply(_ result: T3SourceReading) {
         switch result {
-        case let .threads(environment) where environment.info.id == server.environmentID:
-            pendingOwn = environment
         case let .threads(environment):
             threads[environment.info.id] = environment
         case let .links(updated):
             updateLinks(updated)
         case let .workflows(runs):
-            pendingRuns = runs
-            if threads[server.environmentID] == nil {
-                workflows = runs
-            }
-        }
-        if let pendingOwn, let pendingRuns {
-            threads[server.environmentID] = pendingOwn
-            workflows = pendingRuns
-            self.pendingOwn = nil
-            self.pendingRuns = nil
+            workflows = runs
         }
     }
 

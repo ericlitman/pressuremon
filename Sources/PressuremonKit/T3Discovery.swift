@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Network
 
 public enum T3Discovery {
     @concurrent public static func discover() async throws -> T3SavedServer {
@@ -76,13 +77,42 @@ public enum T3Discovery {
             throw T3Error.stopped
         }
         guard let origin = URLComponents(url: runtime.origin, resolvingAgainstBaseURL: false),
-              ["127.0.0.1", "[::1]"].contains(origin.percentEncodedHost),
+              let host = origin.percentEncodedHost, isLocalAddress(host),
               ["http", "https"].contains(origin.scheme),
               origin.user == nil, origin.password == nil,
               origin.query == nil, origin.fragment == nil,
               origin.path.isEmpty || origin.path == "/"
         else { throw T3Error.mismatch }
         return runtime.origin.appending(path: "mcp")
+    }
+
+    private static func isLocalAddress(_ host: String) -> Bool {
+        let target: NWEndpoint.Host
+        if host.hasPrefix("["), let literal = host.dropFirst().dropLast().removingPercentEncoding,
+           let address = IPv6Address(literal)
+        {
+            target = .ipv6(address)
+        } else if let address = IPv4Address(host) {
+            target = .ipv4(address)
+        } else {
+            return false
+        }
+
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let interfaces else { return false }
+        defer { freeifaddrs(interfaces) }
+
+        var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        return sequence(first: interfaces, next: { $0.pointee.ifa_next }).contains { item in
+            guard let address = item.pointee.ifa_addr,
+                  getnameinfo(
+                      address, socklen_t(address.pointee.sa_len), &buffer, socklen_t(buffer.count),
+                      nil, 0, NI_NUMERICHOST
+                  ) == 0,
+                  let name = String(validating: buffer.prefix { $0 != 0 }, as: UTF8.self)
+            else { return false }
+            return NWEndpoint.Host(name) == target
+        }
     }
 
     private static func startDate(of pid: Int32) -> Date? {
