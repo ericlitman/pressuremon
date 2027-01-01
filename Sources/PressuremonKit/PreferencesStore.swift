@@ -22,7 +22,7 @@ public final class PreferencesStore: @unchecked Sendable {
     }
 
     public var notificationsEnabled: Bool {
-        get { defaults.bool(forKey: "notificationsEnabled") }
+        get { defaults.object(forKey: "notificationsEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "notificationsEnabled") }
     }
 

@@ -4,7 +4,7 @@ import UserNotifications
 
 extension AppModel {
     var isNotificationMonitoringActive: Bool {
-        notificationsEnabled && notificationAuthorization != .denied
+        notificationsEnabled && notificationAuthorization == .authorized
     }
 
     var activeMutedNotifications: [MutedNotification] {
@@ -26,32 +26,42 @@ extension AppModel {
     }
 
     func setNotificationsEnabled(_ enabled: Bool) {
-        guard enabled else {
-            notificationsEnabled = false
-            preferences.notificationsEnabled = false
+        notificationsEnabled = enabled
+        preferences.notificationsEnabled = enabled
+        if enabled {
+            refreshNotificationAuthorization(requestIfNeeded: true)
+        } else {
             resetRedState()
-            setTimer()
-            return
         }
-        guard !notificationsEnabled, notificationEnableTask == nil else { return }
+        setTimer()
+    }
+
+    func refreshNotificationAuthorization(requestIfNeeded: Bool = false) {
+        if requestIfNeeded {
+            notificationRequestPending = true
+        }
+        guard notificationEnableTask == nil else { return }
         notificationEnableTask = Task {
-            defer { notificationEnableTask = nil }
-            let granted = await notificationClient.requestAuthorization()
-            await refreshNotificationAuthorization()
-            guard granted else { return }
-            notificationsEnabled = true
-            preferences.notificationsEnabled = true
-            setTimer()
+            defer {
+                notificationRequestPending = false
+                notificationEnableTask = nil
+            }
+            await readNotificationAuthorization()
+            guard notificationRequestPending, notificationsEnabled,
+                  preferences.selectedParentURL != nil, notificationAuthorization == .notDetermined
+            else { return }
+            _ = await notificationClient.requestAuthorization()
+            await readNotificationAuthorization()
         }
     }
 
-    func refreshNotificationAuthorization() async {
+    private func readNotificationAuthorization() async {
         let status = await notificationClient.authorizationStatus()
-        guard status != notificationAuthorization else { return }
-        notificationAuthorization = status
-        if status == .denied {
+        if status != .authorized, redStateTracker.baselineEstablished {
             resetRedState()
         }
+        guard status != notificationAuthorization else { return }
+        notificationAuthorization = status
         setTimer()
     }
 
