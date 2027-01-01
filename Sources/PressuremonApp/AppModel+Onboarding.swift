@@ -34,6 +34,7 @@ extension AppModel {
     }
 
     func openSettings() {
+        showingT3 = false
         stopPolling()
         cancelRefresh()
         clearManualProbe()
@@ -58,6 +59,7 @@ extension AppModel {
     }
 
     func closeSettings() {
+        showingT3 = false
         clearManualProbe()
         cancelRefresh()
         showingSettings = false

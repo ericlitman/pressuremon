@@ -10,12 +10,14 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             header
             VStack(alignment: .leading, spacing: 8) {
-                if let error = model.lastError {
+                if !model.showingT3, let error = model.lastError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 11)).foregroundStyle(Theme.critical)
                         .lineLimit(1).help(error)
                 }
-                if model.setupState.phase == .manual {
+                if model.showingT3 {
+                    T3SettingsView(t3Sessions: model.t3Sessions, back: handleBack)
+                } else if model.setupState.phase == .manual {
                     ManualConnectView(model: model, showBackButton: false, useSettingsStyle: true)
                 } else {
                     ViewThatFits(in: .vertical) {
@@ -30,6 +32,13 @@ struct SettingsView: View {
         }
         .font(.system(size: 12.5))
         .onExitCommand(perform: handleBack)
+    }
+
+    private var title: String {
+        if model.showingT3 {
+            return "T3 Sessions"
+        }
+        return model.setupState.phase == .manual ? "Connect Manually" : "Settings"
     }
 
     private var header: some View {
@@ -49,7 +58,7 @@ struct SettingsView: View {
             .onHover { isBackHovered = $0 }
             .help("Back").accessibilityLabel("Back")
             .keyboardShortcut(.cancelAction)
-            Text(model.setupState.phase == .manual ? "Connect Manually" : "Settings")
+            Text(title)
                 .font(.system(size: 13, weight: .semibold))
             Spacer()
         }
@@ -106,13 +115,7 @@ struct SettingsView: View {
         } else {
             "Unreachable"
         }
-        return HStack(spacing: 5) {
-            Circle().fill(isReachable ? Theme.success : Theme.textMuted).frame(width: 6, height: 6)
-            Text(text)
-        }
-        .font(.system(size: 10.5)).foregroundStyle(Theme.textSecondary)
-        .padding(.horizontal, 7).padding(.vertical, 2)
-        .background(Theme.hover, in: Capsule())
+        return statusCapsule(text, isReachable: isReachable)
     }
 
     private var changeServerMenu: some View {
@@ -210,16 +213,12 @@ struct SettingsView: View {
             sectionTitle("APP")
                 .padding(.top, 6)
             VStack(spacing: 0) {
-                HStack {
-                    Text("Launch at login")
-                    Spacer()
-                    Toggle("Launch at login", isOn: Binding(
-                        get: { model.setupState.launchAtLogin },
-                        set: { model.setLaunchAtLogin($0) }
-                    ))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Theme.action)
-                }
-                .padding(.horizontal, 12).frame(minHeight: 38)
+                T3SettingsRow(t3Sessions: model.t3Sessions) { model.showingT3 = true }
+                Theme.hairline.frame(height: 1)
+                settingsToggle("Launch at login", isOn: Binding(
+                    get: { model.setupState.launchAtLogin },
+                    set: { model.setLaunchAtLogin($0) }
+                ))
                 Theme.hairline.frame(height: 1)
                 NotificationSettingsView(model: model)
                 if let updater = model.updater {
@@ -234,18 +233,14 @@ struct SettingsView: View {
         model.isRefreshing || !model.setupState.discoveryFinished
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(Theme.textSecondary)
-    }
-
     private func isIncluded(_ host: DiscoveredHost) -> Bool {
         !model.isHidden(id: host.id, nodeName: host.nodeName)
     }
 
     private func handleBack() {
-        if model.setupState.phase == .manual {
+        if model.showingT3 {
+            model.showingT3 = false
+        } else if model.setupState.phase == .manual {
             model.backFromManual()
         } else {
             model.closeSettings()

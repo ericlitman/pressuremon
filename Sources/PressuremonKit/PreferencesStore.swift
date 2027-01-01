@@ -26,6 +26,16 @@ public final class PreferencesStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "notificationsEnabled") }
     }
 
+    public var showT3SessionsColumn: Bool {
+        get { defaults.object(forKey: "showT3SessionsColumn") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "showT3SessionsColumn") }
+    }
+
+    public var t3Servers: [T3SavedServer] {
+        get { decoded(forKey: "t3Servers") ?? [] }
+        set { encode(newValue, forKey: "t3Servers") }
+    }
+
     public var mutedNotifications: [MutedNotification] {
         get { decoded(forKey: "mutedNotifications") ?? [] }
         set { encode(newValue, forKey: "mutedNotifications") }

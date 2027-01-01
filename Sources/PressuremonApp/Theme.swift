@@ -63,3 +63,29 @@ private extension Color {
         )
     }
 }
+
+func sectionTitle(_ title: String) -> some View {
+    Text(title)
+        .font(.system(size: 10.5, weight: .semibold))
+        .foregroundStyle(Theme.textSecondary)
+}
+
+func statusCapsule(_ text: String, isReachable: Bool) -> some View {
+    HStack(spacing: 5) {
+        Circle().fill(isReachable ? Theme.success : Theme.textMuted).frame(width: 6, height: 6)
+        Text(text)
+    }
+    .font(.system(size: 10.5)).foregroundStyle(Theme.textSecondary)
+    .padding(.horizontal, 7).padding(.vertical, 2)
+    .background(Theme.hover, in: Capsule())
+}
+
+func settingsToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+    HStack {
+        Text(title)
+        Spacer()
+        Toggle(title, isOn: isOn)
+            .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Theme.action)
+    }
+    .padding(.horizontal, 12).frame(minHeight: 38)
+}

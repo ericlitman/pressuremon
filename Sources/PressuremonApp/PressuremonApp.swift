@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationDidFinishLaunching(_: Notification) {
+        model.t3Sessions.discoverLocal()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = Self.statusBarIcon()
         statusItem.button?.target = self
@@ -31,10 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         controller.sizingOptions = []
         popover.contentViewController = controller
         popover.contentSize = Self.clampedSize(
-            Self.popoverSize(onboarding: model.onboarding, phase: model.setupState.phase)
+            Self.popoverSize(
+                onboarding: model.onboarding, phase: model.setupState.phase,
+                drawsColumn: model.t3Sessions.drawsColumn
+            )
         )
         sizeObserver = model.$onboarding
-            .combineLatest(model.$setupState.map(\.phase))
+            .combineLatest(model.$setupState.map(\.phase), model.t3Sessions.$drawsColumn)
             .map(Self.popoverSize)
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -73,11 +77,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_: Notification) {
         installGlobalClickMonitor()
+        model.t3Sessions.handlePopoverOpened()
         model.handlePopoverOpened()
     }
 
     func popoverDidClose(_: Notification) {
         removeGlobalClickMonitor()
+        model.t3Sessions.handlePopoverClosed()
         model.handlePopoverClosed()
     }
 
@@ -120,8 +126,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return nil
     }
 
-    private static func popoverSize(onboarding: Bool, phase: OnboardingState.Phase) -> NSSize {
-        onboarding ? onboardingSize(for: phase) : NSSize(width: 580, height: 588)
+    private static func popoverSize(
+        onboarding: Bool, phase: OnboardingState.Phase, drawsColumn: Bool
+    ) -> NSSize {
+        onboarding ? onboardingSize(for: phase) : NSSize(
+            width: drawsColumn ? 670 : 580,
+            height: 588
+        )
     }
 
     private static func clampedSize(_ size: NSSize) -> NSSize {
@@ -213,7 +224,7 @@ struct RootView: View {
             } else if model.showingSettings {
                 SettingsView(model: model)
             } else {
-                PulseStripView(model: model)
+                PulseStripView(model: model, t3Sessions: model.t3Sessions)
             }
         }
         .foregroundStyle(Theme.textPrimary)
