@@ -22,10 +22,12 @@ final class AppModel: ObservableObject {
     @Published var hiddenHostIDs: Set<String>
     @Published var onboarding: Bool
     @Published var showingSettings = false
+    @Published var showingT3 = false
     @Published var setupState: OnboardingState
     @Published var notificationsEnabled: Bool
     @Published var notificationAuthorization: UNAuthorizationStatus = .notDetermined
     @Published var mutedNotifications: [MutedNotification]
+    let t3Sessions: T3SessionsModel
     let preferences: PreferencesStore
     let client: NetdataClient
     let discovery: DiscoveryService
@@ -71,6 +73,7 @@ final class AppModel: ObservableObject {
     ) {
         let client = NetdataClient()
         let discovery = DiscoveryService()
+        t3Sessions = T3SessionsModel(preferences: preferences)
         self.preferences = preferences
         self.client = client
         self.discovery = discovery
