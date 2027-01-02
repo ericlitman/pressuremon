@@ -33,7 +33,8 @@ final class AppModelNotificationTests {
             fetchFleet: { _, _, _ in FleetSnapshot() },
             tailscalePeers: { [] },
             runDiscovery: { _ in },
-            notificationClient: client
+            notificationClient: client,
+            loginService: TestLoginService()
         )
     }
 
@@ -173,7 +174,7 @@ final class AppModelNotificationTests {
     }
 }
 
-private final class TestNotificationClient: NotificationClient {
+final class TestNotificationClient: NotificationClient {
     var onMuteAction: (@MainActor (NotificationKey, String) -> Void)?
     var onOpenHost: (@MainActor (String) -> Void)?
     var onRead: (() async -> Void)?

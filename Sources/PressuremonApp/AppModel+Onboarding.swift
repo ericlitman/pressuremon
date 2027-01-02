@@ -2,25 +2,33 @@ import Foundation
 import PressuremonKit
 import ServiceManagement
 
-extension AppModel {
-    static func isLaunchAtLoginEnabled() -> Bool {
-        SMAppService.mainApp.status == .enabled
-    }
+@MainActor
+protocol LoginService {
+    var status: SMAppService.Status { get }
+    func register() throws
+    func unregister() throws
+}
 
+extension SMAppService: LoginService {}
+
+extension AppModel {
     func setLaunchAtLogin(_ enabled: Bool) {
+        guard preferences.onboardingComplete else {
+            preferences.launchAtLoginAfterSetup = enabled
+            setupState.launchAtLogin = enabled
+            return
+        }
         do {
-            let service = SMAppService.mainApp
             if enabled {
-                try service.register()
+                try loginService.register()
             } else {
-                try service.unregister()
+                try loginService.unregister()
             }
-            setupState.launchAtLogin = service.status == .enabled
             lastError = nil
         } catch {
             lastError = error.localizedDescription
-            setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
         }
+        setupState.launchAtLogin = loginService.status == .enabled
     }
 
     func closeOnboarding() {
@@ -42,7 +50,9 @@ extension AppModel {
         verifiedCandidateIDs = []
         manualCandidateIDs = []
         lastError = nil
-        setupState.launchAtLogin = Self.isLaunchAtLoginEnabled()
+        if preferences.onboardingComplete {
+            setupState.launchAtLogin = loginService.status == .enabled
+        }
         if let saved = preferences.selectedParentURL {
             let seed = DiscoveryCandidate(baseURL: saved, snapshot: snapshot)
             setupState.candidates = [seed]
@@ -90,8 +100,13 @@ extension AppModel {
             && !snapshot.hosts.isEmpty
         invalidatePeerCache()
         preferences.selectedParentURL = candidate.baseURL
-        preferences.onboardingComplete = true
         lastError = nil
+        if !preferences.onboardingComplete {
+            preferences.onboardingComplete = true
+            if setupState.launchAtLogin != (loginService.status == .enabled) {
+                setLaunchAtLogin(setupState.launchAtLogin)
+            }
+        }
         if sameServer {
             collapseExpandedIfHidden()
         } else {

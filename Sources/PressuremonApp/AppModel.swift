@@ -1,5 +1,6 @@
 import Foundation
 import PressuremonKit
+import ServiceManagement
 import SwiftUI
 import UserNotifications
 
@@ -36,6 +37,7 @@ final class AppModel: ObservableObject {
     let runDiscovery: (@MainActor (Int) async -> Void)?
     let pollInterval: Duration
     let notificationClient: any NotificationClient
+    let loginService: any LoginService
     let updater: UpdaterController?
     var notificationEnableTask: Task<Void, Never>?
     var notificationRequestPending = false
@@ -66,6 +68,7 @@ final class AppModel: ObservableObject {
         runDiscovery: (@MainActor (Int) async -> Void)? = nil,
         pollInterval: Duration = .seconds(5),
         notificationClient: (any NotificationClient)? = nil,
+        loginService: any LoginService,
         updater: UpdaterController? = nil
     ) {
         let client = NetdataClient()
@@ -89,13 +92,18 @@ final class AppModel: ObservableObject {
             UserNotificationClient.isBundledApp
                 ? UserNotificationClient() : NoopNotificationClient()
         )
+        self.loginService = loginService
         self.updater = updater
         notificationsEnabled = preferences.notificationsEnabled
         mutedNotifications = preferences.mutedNotifications
         redStateTracker = RedStateTracker(persistedConditions: preferences.redNotificationState)
         hiddenHostIDs = preferences.hiddenHostIDs
-        onboarding = !preferences.onboardingComplete
-        setupState = OnboardingState(launchAtLogin: Self.isLaunchAtLoginEnabled())
+        let needsSetup = !preferences.onboardingComplete
+        onboarding = needsSetup
+        setupState = OnboardingState(
+            launchAtLogin: needsSetup
+                ? preferences.launchAtLoginAfterSetup : loginService.status == .enabled
+        )
         setupState.selectedCandidateID = preferences.selectedParentURL?.absoluteString
     }
 

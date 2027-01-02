@@ -70,6 +70,7 @@ struct ReleaseSigningTests {
         #expect(plist["SUFeedURL"] as? String == feed)
         #expect(plist["SUPublicEDKey"] as? String == validKey)
         #expect(plist["SUEnableAutomaticChecks"] as? Bool == true)
+        #expect(plist["SUAutomaticallyUpdate"] as? Bool == true)
     }
 
     @Test(arguments: ["0.1.0", "10.20.30"])
@@ -82,6 +83,7 @@ struct ReleaseSigningTests {
         #expect(plist["SUFeedURL"] as? String == Self.release["SPARKLE_FEED_URL"])
         #expect(plist["SUPublicEDKey"] as? String == validKey)
         #expect(plist["SUEnableAutomaticChecks"] as? Bool == true)
+        #expect(plist["SUAutomaticallyUpdate"] as? Bool == true)
         #expect(plist["CFBundleIdentifier"] as? String == "com.mobilyze.pressuremon")
         #expect(plist["LSUIElement"] as? Bool == true)
         #expect(plist["NSAppTransportSecurity"] as? NSDictionary == [

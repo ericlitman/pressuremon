@@ -21,6 +21,11 @@ public final class PreferencesStore: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "onboardingComplete") }
     }
 
+    public var launchAtLoginAfterSetup: Bool {
+        get { defaults.object(forKey: "launchAtLoginAfterSetup") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "launchAtLoginAfterSetup") }
+    }
+
     public var notificationsEnabled: Bool {
         get { defaults.object(forKey: "notificationsEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "notificationsEnabled") }
