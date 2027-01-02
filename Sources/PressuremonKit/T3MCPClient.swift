@@ -12,18 +12,9 @@ final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 }
 
 enum T3HTTP {
-    private static let remote = session(local: false)
-    private static let local = session(local: true)
-
-    private static func session(local: Bool) -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        if local {
-            configuration.connectionProxyDictionary = [:]
-        }
-        return URLSession(
-            configuration: configuration, delegate: NoRedirectDelegate(), delegateQueue: nil
-        )
-    }
+    private static let remote = URLSession(
+        configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil
+    )
 
     static func json<Value: Decodable>(
         _ request: URLRequest, _ kind: T3ServerKind
@@ -36,8 +27,10 @@ enum T3HTTP {
     static func data(
         _ request: URLRequest, _ kind: T3ServerKind
     ) async throws -> (Data, HTTPURLResponse) {
-        let session = kind == .local ? local : remote
-        let (data, response) = try await session.data(for: request)
+        let (data, response): (Data, URLResponse) = switch kind {
+        case .local: try await T3LocalTransport.data(for: request)
+        case .remote: try await remote.data(for: request)
+        }
         guard let response = response as? HTTPURLResponse, response.url == request.url else {
             throw T3Error.mismatch
         }

@@ -1,10 +1,8 @@
-import Darwin
 import Foundation
-import Network
 
 public enum T3Discovery {
     @concurrent public static func discover() async throws -> T3SavedServer {
-        let endpoint = try runningEndpoint()
+        let endpoint = try runningServer().endpoint
         let server = try await discover(at: endpoint, kind: .local)
         guard server.environmentID == savedEnvironmentID else { throw T3Error.mismatch }
         return server
@@ -32,7 +30,7 @@ public enum T3Discovery {
 
     static func endpoint(for server: T3SavedServer, oauth: URL? = nil) throws -> URL {
         guard server.kind == .local else { return oauth ?? server.endpointURL }
-        let endpoint = try runningEndpoint()
+        let endpoint = try runningServer().endpoint
         guard server.environmentID == savedEnvironmentID else { throw T3Error.mismatch }
         guard let oauth else { return endpoint }
         return T3HTTP.sibling(of: endpoint, oauth.path)
@@ -61,7 +59,7 @@ public enum T3Discovery {
         ).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func runningEndpoint() throws -> URL {
+    static func runningServer() throws -> T3LocalServer {
         struct Runtime: Decodable {
             var pid: Int32
             var origin: URL
@@ -73,55 +71,19 @@ public enum T3Discovery {
         let runtime = try JSONDecoder().decode(Runtime.self, from: data)
         let recordedStart = try Date.ISO8601FormatStyle(includingFractionalSeconds: true)
             .parse(runtime.startedAt)
-        guard let processStart = startDate(of: runtime.pid), processStart <= recordedStart else {
-            throw T3Error.stopped
-        }
+        let server = T3LocalServer(
+            endpoint: runtime.origin.appending(path: "mcp"), processID: runtime.pid,
+            recordedStart: recordedStart
+        )
+        guard server.isRunning else { throw T3Error.stopped }
         guard let origin = URLComponents(url: runtime.origin, resolvingAgainstBaseURL: false),
-              let host = origin.percentEncodedHost, isLocalAddress(host),
-              ["http", "https"].contains(origin.scheme),
+              let host = origin.percentEncodedHost,
+              ["127.0.0.1", "[::1]"].contains(host), origin.scheme == "http",
               origin.user == nil, origin.password == nil,
               origin.query == nil, origin.fragment == nil,
               origin.path.isEmpty || origin.path == "/"
         else { throw T3Error.mismatch }
-        return runtime.origin.appending(path: "mcp")
-    }
-
-    private static func isLocalAddress(_ host: String) -> Bool {
-        let target: NWEndpoint.Host
-        if host.hasPrefix("["), let literal = host.dropFirst().dropLast().removingPercentEncoding,
-           let address = IPv6Address(literal)
-        {
-            target = .ipv6(address)
-        } else if let address = IPv4Address(host) {
-            target = .ipv4(address)
-        } else {
-            return false
-        }
-
-        var interfaces: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&interfaces) == 0, let interfaces else { return false }
-        defer { freeifaddrs(interfaces) }
-
-        var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-        return sequence(first: interfaces, next: { $0.pointee.ifa_next }).contains { item in
-            guard let address = item.pointee.ifa_addr,
-                  getnameinfo(
-                      address, socklen_t(address.pointee.sa_len), &buffer, socklen_t(buffer.count),
-                      nil, 0, NI_NUMERICHOST
-                  ) == 0,
-                  let name = String(validating: buffer.prefix { $0 != 0 }, as: UTF8.self)
-            else { return false }
-            return NWEndpoint.Host(name) == target
-        }
-    }
-
-    private static func startDate(of pid: Int32) -> Date? {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
-              info.pbi_status != SZOMB else { return nil }
-        return Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec)
-            + TimeInterval(info.pbi_start_tvusec) / 1_000_000)
+        return server
     }
 
     private static func run(_ arguments: [String]) async throws -> Data {
